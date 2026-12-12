@@ -71,6 +71,18 @@ Whether a workflow is triggered locally, on a schedule, or by a hosted agent wit
 
 ---
 
+## Outcome-Driven Evals
+
+Running a workflow is only half the loop. Real human behavior after a run is free, high-signal evaluation data:
+
+- **Approvals and edits:** Whether a human accepted a draft as-is, edited it before delivery, or rejected it.
+- **Downstream corrections:** Manual edits, comments, or deleted records after a workflow writes to a system of record.
+- **Engagement:** Replies, reactions, or follow-up actions on delivered messages or summaries.
+
+Because every run stores its inputs and outputs as artifacts alongside its trace, authors can turn those outcomes into a small labeled dataset (`gold`, `neutral`, `miss`) and replay prompt or step changes against saved runs before shipping a pull request. That closes the feedback loop: every prompt tweak or rule change can be checked to confirm it fixes `miss` cases without regressing `gold` cases.
+
+---
+
 ## Agent-Agnostic Execution and Zero-Token Dispatch
 
 A workflow repository should work with **any** AI agent that has access to the user's tools and connections. Pointing an agent at the repository should be enough for it to understand the workflows, infer whether a run is manual, scheduled, or event-driven, and execute—or schedule—them without hand-written boilerplate.

@@ -22,3 +22,13 @@ channel too.” In the [worked example](./examples/home/README.md), edit the
 email recipient list and add the Slack destination in settings.json. Run the
 preview again. The same editorial prompt still selects the story. For a live
 workflow, the delivery implementation must support each configured destination.
+
+## Evaluate and improve over time
+
+1. Collect real outcomes on delivered outputs (human edits, approvals,
+   corrections, or engagement) alongside the run's saved artifacts.
+2. Label representative past runs as `gold`, `neutral`, or `miss` in an eval
+   dataset.
+3. Before shipping prompt or step changes, replay them against those saved
+   inputs to confirm `miss` cases improve without losing `gold` cases, and
+   review the before/after diff in a pull request.
