@@ -23,8 +23,10 @@ The author documents the expected content where it is produced and consumed.
 ## Running a workflow
 
 The host executes code using the language and calling convention documented
-by the workflow. For a prompt step it supplies the declared input, follows
-the instructions, and stores the result as the declared output. If a
+by the workflow. Each run should start with fresh context rather than relying
+on prior chat history, gathering the inputs it needs through its declared
+steps and artifacts. For a prompt step the host supplies the declared input,
+follows the instructions, and stores the result as the declared output. If a
 required file, tool, or connection is unavailable, report the affected step
 and missing requirement before executing steps that depend on it.
 
@@ -107,8 +109,10 @@ A trace store records three entities:
    `started_at`, `updated_at`, `ended_at`, `duration_ms`, and `error`.
 2. **Step attempts (`step_attempts`):** one row per execution attempt of a step
    (`run_id`, `step_id`, `kind`, `attempt`, `status`, `started_at`, `ended_at`,
-   `duration_ms`, `summary`, `artifact_path`), preserving retries instead of
-   overwriting prior attempts.
+   `duration_ms`, `summary`, `artifact_path`, plus optional usage/cost fields:
+   `model`, `input_chars`, `output_chars`, `estimated_tokens`, `input_tokens`,
+   `output_tokens`, `cost_usd`), preserving retries instead of overwriting
+   prior attempts.
 3. **Events (`events`):** an append-only timeline (`run_id`, `step_id`,
    `event_type`, `timestamp`, `detail_json`) capturing lifecycle transitions,
    `gate.failed` and `gate.passed` checks, escalations (`step.needs_input`

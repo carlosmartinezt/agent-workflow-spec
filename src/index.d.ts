@@ -51,6 +51,13 @@ export interface TriggerDef {
   [key: string]: unknown;
 }
 
+export interface StepUsage {
+  model?: string | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  costUsd?: number | null;
+}
+
 export interface WorkflowConfig {
   project: string;
   defaultWorkflow?: string;
@@ -59,6 +66,8 @@ export interface WorkflowConfig {
   trigger?: RunTrigger;
   inputPath?: string;
   runner?: string;
+  model?: string;
+  usage?: StepUsage;
   escalation?: EscalationConfig;
   traceStore?: TraceStoreConfig | string | false;
   scope?: {
@@ -149,6 +158,11 @@ export interface TraceRun {
   updatedAt: string;
   endedAt: string | null;
   durationMs: number | null;
+  llmAttempts: number;
+  estimatedTokens: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
   error: string | null;
 }
 
@@ -164,6 +178,13 @@ export interface TraceStepAttempt {
   durationMs: number | null;
   summary: string | null;
   artifactPath: string | null;
+  model: string | null;
+  inputChars: number | null;
+  outputChars: number | null;
+  estimatedTokens: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
 }
 
 export interface TraceEvent {

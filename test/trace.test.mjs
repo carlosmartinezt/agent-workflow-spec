@@ -395,3 +395,58 @@ test("prune removes old finished run folders and stray dirs while keeping active
   assert.ok(trace);
   assert.equal(trace.run.status, "done");
 });
+
+test("trace records automatic LLM size estimates and optional exact usage/cost telemetry", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-workflow-usage-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "workflows"));
+  writeFileSync(
+    join(cwd, "workflows", "summarize.yaml"),
+    ["name: summarize", "steps:", "  - id: draft", "    prompt: ./draft.md", "    output: out.json", "    required: [text]", ""].join("\n"),
+  );
+  writeFileSync(join(cwd, "workflows", "draft.md"), "Write a short summary in JSON with a text field.");
+
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const call = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+
+  const start = call("start", "summarize", "--dry");
+  assert.equal(start.status, 0, start.stderr);
+  const { runId, outputPath } = JSON.parse(start.stdout.slice(start.stdout.indexOf("{")));
+
+  // Attempt 1 fails gate (records automatic char/token estimate)
+  writeFileSync(outputPath, JSON.stringify({ wrong: true }));
+  assert.equal(call("gate", "draft", runId).status, 1);
+
+  // Attempt 2 passes gate with exact usage/cost reported (e.g. Claude / API runner)
+  writeFileSync(outputPath, JSON.stringify({ text: "Hello world summary" }));
+  const pass = call(
+    "gate",
+    "draft",
+    runId,
+    "--model",
+    "claude-sonnet",
+    "--input-tokens",
+    "420",
+    "--output-tokens",
+    "85",
+    "--cost-usd",
+    "0.0025",
+  );
+  assert.equal(pass.status, 0, pass.stderr);
+
+  const trace = JSON.parse(call("trace", runId, "--json").stdout);
+  assert.equal(trace.run.llmAttempts, 2);
+  assert.ok(trace.run.estimatedTokens > 0);
+  assert.equal(trace.run.inputTokens, 420);
+  assert.equal(trace.run.outputTokens, 85);
+  assert.equal(trace.run.costUsd, 0.0025);
+  assert.equal(trace.steps[0].attempt, 1);
+  assert.ok(trace.steps[0].inputChars > 0);
+  assert.ok(trace.steps[0].estimatedTokens > 0);
+  assert.equal(trace.steps[1].model, "claude-sonnet");
+  assert.equal(trace.steps[1].costUsd, 0.0025);
+
+  const runsText = call("runs").stdout;
+  assert.match(runsText, /llm=2/);
+  assert.match(runsText, /\$0\.0025/);
+});

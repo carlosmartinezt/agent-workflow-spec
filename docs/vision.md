@@ -65,9 +65,20 @@ Autonomy grows in stages rather than all at once:
 
 ## Traces and Observability
 
-You cannot safely turn up the trust dial if runs disappear into chat history. Every run should record structured trace data—status, step timings, durations, retries, gate failures, escalations, and outcomes—in a queryable database, separate from bulky step artifacts.
+You cannot safely turn up the trust dial if runs disappear into chat history. Every run should start with **fresh context**—gathering its own inputs through steps rather than relying on earlier chat messages—and record structured trace data (status, step timings, durations, retries, gate failures, escalations, token estimates, and exact model/cost data when available) in a queryable database, separate from bulky step artifacts.
 
-Whether a workflow is triggered locally, on a schedule, or by a hosted agent with managed connectors, traces give humans a reliable place to audit what happened and spot regressions.
+Whether a workflow is triggered locally, on a schedule, or by a hosted agent with managed connectors, traces give humans a reliable place to audit what happened, keep usage costs under control, and spot regressions.
+
+---
+
+## Agent-Agnostic Execution and Zero-Token Dispatch
+
+A workflow repository should work with **any** AI agent that has access to the user's tools and connections. Pointing an agent at the repository should be enough for it to understand the workflows, infer whether a run is manual, scheduled, or event-driven, and execute—or schedule—them without hand-written boilerplate.
+
+At the same time, **waking an LLM on a frequent timer just to check whether work exists does not scale**:
+
+- **Zero-token dispatch (sustainable model):** An always-on host (a server, cron runner, or cloud platform) evaluates schedules and event hooks deterministically in code with **zero LLM tokens**, runs leading code steps, and only wakes an AI agent when a trigger actually fires and a `prompt` step needs judgment.
+- **Host-scheduled agents (zero-infra start):** When running directly on a hosted agent platform that owns the user's connectors and cloud runtime (avoiding dependence on a personal laptop), matching schedules to each workflow's declared cadence—or letting the agent schedule itself from `workflow.yaml`—minimizes wasted wakeups.
 
 ---
 
@@ -95,8 +106,9 @@ Whether a workflow is triggered locally, on a schedule, or by a hosted agent wit
 
 Draft 0.1 intentionally optimizes for simplicity and zero external infrastructure. As adoption grows from single-machine loops to multiplayer setups, several known limitations point to future improvements:
 
-- **Local-first trace storage:** Traces currently default to a local SQLite file (`runs/traces.sqlite`) alongside per-run artifact folders. Supporting an optional remote trace store (such as hosted SQLite or Postgres over HTTP using the same `runs`, `step_attempts`, and `events` schema) will unlock multi-machine runs, remote status checks, and shared multiplayer visibility.
+- **Local-first trace storage:** Traces currently default to a local SQLite file (`runs/traces.sqlite`) alongside per-run artifact folders. On ephemeral cloud agent sandboxes, local disk does not persist across runs—so supporting an optional remote trace store (such as hosted SQLite or Postgres over HTTP using the same `runs`, `step_attempts`, and `events` schema) is key for cloud runners, multi-machine setups, and multiplayer visibility.
 - **Automatic artifact archiving:** Local artifact folders can be cleaned manually with `prune` (preserving trace history in SQLite), while automatic retention policies and optional remote object storage for long-lived artifacts remain future work.
 - **Single-step replay:** Runs currently start from step 1. A first-class step replay capability would let authors iterate on a downstream step against saved artifacts from a previous run without re-fetching inputs or re-running earlier model steps.
-- **Host-managed schedulers, hooks, and missed-run detection:** The runner stays stateless with no built-in daemon, so cron schedules, event listeners, and dead-man's-switch alerts (detecting when a scheduled run fails to fire at all) are owned by the host or external monitors.
+- **Host dependency for zero-token scheduling and hooks:** Because the runner has no built-in daemon, sustainable high-frequency event monitoring (such as checking incoming mail or webhooks every minute at zero token cost) depends on a host that can run deterministic checks before waking an LLM—whereas pure LLM-scheduled platforms pay a wakeup cost on every poll and are best kept to coarse cadences or self-scheduled workflow times.
+- **Cost visibility across runners:** The trace database records LLM attempt counts and automatic character-based token estimates for every runner, plus exact token counts and USD cost when a host reports them; subscription-based chat runners that do not expose billing telemetry remain limited to estimates and retry counts.
 - **Standardized escalation delivery and multiplayer identity:** Workflows can declare trigger-aware escalation channels, while actual delivery and reply collection depend on the host. Future revisions can standardize delivery confirmations (`escalation.sent`), responder attribution in multiplayer workflows, and preflight verification of configured escalation channels.

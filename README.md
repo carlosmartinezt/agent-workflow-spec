@@ -83,7 +83,7 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow doctor` | Fast preflight check (Node >=22.18, config, git, prompt files) before spending tokens. |
 | `npx agent-workflow list` | Prints loaded workflows and their step chains (`code` vs `llm`). |
 | `npx agent-workflow start [name] [--dry] [--trigger <manual\|scheduled\|event>] [--input <file>]` | Creates `runs/<runId>/manifest.json` (seeding an optional event payload JSON) and advances until the first LLM step or completion. |
-| `npx agent-workflow gate <stepId> <runId>` | Verifies an LLM step's output artifact and custom gates deterministically, then advances the run. |
+| `npx agent-workflow gate <stepId> <runId> [--model <name>] [--input-tokens <n>] [--output-tokens <n>] [--cost-usd <n>]` | Verifies an LLM step's output artifact and custom gates deterministically, records usage/estimates, and advances the run. |
 | `npx agent-workflow answer <runId> <answerFile>` | Records a human response from a UTF-8 text file. |
 | `npx agent-workflow next <runId>` | Resumes an interrupted run or one with a recorded answer. |
 | `npx agent-workflow status [runId]` | Inspects run manifests on disk. |
@@ -103,9 +103,9 @@ An interrupted code step can run again. For actions like sending an email, use a
 
 ## Run traces
 
-Every run stores bulky step artifacts in `runs/<runId>/` and records structured execution history (runs, step attempts, durations, retries, gate failures, escalations, and errors) in a local SQLite database at `runs/traces.sqlite` using Node 22's built-in `node:sqlite`.
+Every run stores bulky step artifacts in `runs/<runId>/` and records structured execution history (runs, step attempts, durations, retries, gate failures, escalations, errors, LLM attempt counts, estimated tokens from prompt/input/output size, and optional exact token/cost usage) in a local SQLite database at `runs/traces.sqlite` using Node 22's built-in `node:sqlite`.
 
-Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`), and optionally set `AGENT_WORKFLOW_RUNNER` (for example `chatgpt` or `ci`) to record which runner executed each run. Run `npx agent-workflow prune --keep-days 30` (or `--keep <n>` / `--stray`) to clean up old artifact folders without removing trace history from `runs/traces.sqlite`.
+Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`). Hosts or wrappers can optionally pass `--model`, `--input-tokens`, `--output-tokens`, and `--cost-usd` to `gate` (or set `AGENT_WORKFLOW_RUNNER`, `AGENT_WORKFLOW_MODEL`, `AGENT_WORKFLOW_INPUT_TOKENS`, `AGENT_WORKFLOW_OUTPUT_TOKENS`, `AGENT_WORKFLOW_COST_USD`) when exact telemetry is available. Run `npx agent-workflow prune --keep-days 30` (or `--keep <n>` / `--stray`) to clean up old artifact folders without removing trace history from `runs/traces.sqlite`.
 
 ## Built-in deterministic gates
 

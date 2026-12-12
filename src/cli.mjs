@@ -22,14 +22,16 @@ You are the runtime for this repository. Code owns deterministic steps, gates, a
 
 ## How to run
 1. Run \`npx agent-workflow doctor\` first. Stop if any check fails.
-2. Start a run: \`npx agent-workflow start <workflow>\` (pass \`--dry\` for a preview, or \`--trigger scheduled\` for background routines).
+2. Start a run with fresh context: \`npx agent-workflow start <workflow>\`.
+   - Infer the trigger automatically from how you were invoked: use \`--trigger scheduled\` for background/scheduled runs, \`--trigger event --input <file>\` for event-triggered runs, and default \`manual\` when a user invoked you interactively.
+   - Pass \`--dry\` for a preview without external side effects.
 3. Follow the JSON action printed by the CLI:
-   - \`RUN_LLM_STEP\`: read \`promptFile\` and \`inputPath\`, do the judgment work, write valid JSON with \`requiredFields\` to \`outputPath\`, then run \`nextCommand\` (\`npx agent-workflow gate <step> <runId>\`).
+   - \`RUN_LLM_STEP\`: read \`promptFile\` and \`inputPath\`, do the judgment work, write valid JSON with \`requiredFields\` to \`outputPath\`, then run \`nextCommand\` (\`npx agent-workflow gate <step> <runId>\`). Pass \`--model\`, \`--input-tokens\`, \`--output-tokens\`, and \`--cost-usd\` if your runtime reports exact usage.
    - \`NEEDS_INPUT\`: deliver the question and any review artifact through the resolved \`escalation\` channel for this run's \`trigger\` mode (or ask the user where escalations should go if none is configured), then stop. Record their response with \`npx agent-workflow answer <runId> <answerFile>\` and resume with \`npx agent-workflow next <runId>\`.
    - \`GATE_FAILED\`: fix the failing checks and re-run \`gate\`.
    - \`WORKFLOW_DONE\`: summarize the result and finish.
 4. \`runs/\` is owned by the runner—never create ad-hoc folders inside \`runs/\`. Put throwaway dev previews in \`/tmp\` and verify changes with a real \`npx agent-workflow start <workflow> --dry\` run.
-5. Inspect run history and step timings anytime with \`npx agent-workflow runs\` and \`npx agent-workflow trace <runId>\`.
+5. Inspect run history, durations, retries, and token/cost traces with \`npx agent-workflow runs\` and \`npx agent-workflow trace <runId>\`.
 `;
 
 const STARTER_GITIGNORE = `node_modules/
@@ -48,7 +50,19 @@ function flagValue(name) {
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-const valuedFlags = new Set(["--workflows-dir", "--workflow", "--limit", "--trigger", "--input", "--keep-days", "--keep"]);
+const valuedFlags = new Set([
+  "--workflows-dir",
+  "--workflow",
+  "--limit",
+  "--trigger",
+  "--input",
+  "--keep-days",
+  "--keep",
+  "--model",
+  "--input-tokens",
+  "--output-tokens",
+  "--cost-usd",
+]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
 const triggerOverride = flagValue("--trigger");
@@ -57,6 +71,10 @@ const limitRaw = flagValue("--limit");
 const limitValue = limitRaw ? Math.max(1, Number.parseInt(limitRaw, 10) || 20) : 20;
 const keepDaysRaw = flagValue("--keep-days");
 const keepRaw = flagValue("--keep");
+const modelFlag = flagValue("--model");
+const inputTokensRaw = flagValue("--input-tokens");
+const outputTokensRaw = flagValue("--output-tokens");
+const costUsdRaw = flagValue("--cost-usd");
 
 function parseNonNegNumber(raw, flagName) {
   if (raw == null) return undefined;
@@ -186,7 +204,14 @@ if (cmd === "gate") {
   const manifest = loadManifest(config, arg2);
   const wf = workflows[manifest.workflow];
   if (!wf) throw new Error(`Workflow "${manifest.workflow}" not found.`);
-  await verifyLlmGate(wf, arg1, arg2, config);
+  const usage = {
+    ...(modelFlag ? { model: modelFlag } : {}),
+    ...(inputTokensRaw != null ? { inputTokens: parseNonNegNumber(inputTokensRaw, "--input-tokens") } : {}),
+    ...(outputTokensRaw != null ? { outputTokens: parseNonNegNumber(outputTokensRaw, "--output-tokens") } : {}),
+    ...(costUsdRaw != null ? { costUsd: parseNonNegNumber(costUsdRaw, "--cost-usd") } : {}),
+  };
+  const gateConfig = Object.keys(usage).length ? { ...config, usage } : config;
+  await verifyLlmGate(wf, arg1, arg2, gateConfig);
   process.exit(process.exitCode ?? 0);
 }
 
@@ -213,8 +238,17 @@ if (cmd === "runs") {
       const mode = r.dryRun ? "dry" : "live";
       const trig = (r.trigger ?? "manual").padEnd(9);
       const dur = formatDuration(r.durationMs).padStart(7);
+      const usageParts = [];
+      if (r.llmAttempts) usageParts.push(`llm=${r.llmAttempts}`);
+      if (r.inputTokens != null || r.outputTokens != null) {
+        usageParts.push(`tok=${(r.inputTokens ?? 0) + (r.outputTokens ?? 0)}`);
+      } else if (r.estimatedTokens != null) {
+        usageParts.push(`~tok=${r.estimatedTokens}`);
+      }
+      if (r.costUsd != null) usageParts.push(`$${r.costUsd.toFixed(4)}`);
+      const usageStr = usageParts.length ? `  [${usageParts.join(" ")}]` : "";
       const err = r.error ? `  err=${r.error}` : "";
-      console.log(`${r.runId}  ${r.status.padEnd(15)}  ${trig}  ${mode.padEnd(4)}  ${dur}  ${r.workflow}${err}`);
+      console.log(`${r.runId}  ${r.status.padEnd(15)}  ${trig}  ${mode.padEnd(4)}  ${dur}  ${r.workflow}${usageStr}${err}`);
     }
   }
   process.exit(0);
@@ -238,12 +272,31 @@ if (cmd === "trace") {
     if (run.runner || run.gitSha) {
       console.log(`Meta:     ${[run.runner && `runner=${run.runner}`, run.gitSha && `git=${run.gitSha}`].filter(Boolean).join("  ")}`);
     }
+    if (run.llmAttempts || run.estimatedTokens != null || run.costUsd != null) {
+      const parts = [`llmAttempts=${run.llmAttempts}`];
+      if (run.inputTokens != null || run.outputTokens != null) {
+        parts.push(`tokens=${run.inputTokens ?? 0}in/${run.outputTokens ?? 0}out`);
+      } else if (run.estimatedTokens != null) {
+        parts.push(`~tokens=${run.estimatedTokens}`);
+      }
+      if (run.costUsd != null) parts.push(`cost=$${run.costUsd.toFixed(4)}`);
+      console.log(`Usage:    ${parts.join("  ")}`);
+    }
     if (run.error) console.log(`Error:    ${run.error}`);
     console.log("\nSteps:");
     for (const s of steps) {
       const dur = formatDuration(s.durationMs).padStart(7);
+      const meta = [];
+      if (s.model) meta.push(s.model);
+      if (s.inputTokens != null || s.outputTokens != null) {
+        meta.push(`${s.inputTokens ?? 0}in/${s.outputTokens ?? 0}out`);
+      } else if (s.estimatedTokens != null) {
+        meta.push(`~${s.estimatedTokens}tok`);
+      }
+      if (s.costUsd != null) meta.push(`$${s.costUsd.toFixed(4)}`);
+      const metaStr = meta.length ? `  (${meta.join(", ")})` : "";
       const summary = s.summary ? `  ${s.summary}` : "";
-      console.log(`  [${s.stepId}#${s.attempt}] ${s.kind.padEnd(4)} ${s.status.padEnd(15)} ${dur}${summary}`);
+      console.log(`  [${s.stepId}#${s.attempt}] ${s.kind.padEnd(4)} ${s.status.padEnd(15)} ${dur}${metaStr}${summary}`);
     }
     console.log("\nEvents:");
     for (const e of events) {

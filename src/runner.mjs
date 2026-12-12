@@ -162,7 +162,7 @@ export async function loadWorkflows(dir) {
       }
     } else if ((YAML_EXT.test(entry) || WORKFLOW_EXT.test(entry)) && !entry.endsWith(".d.ts")) {
       filePath = full;
-      baseDir = resolve(".");
+      baseDir = target;
     }
 
     if (!filePath) continue;
@@ -184,6 +184,31 @@ export async function loadWorkflows(dir) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function fileCharCount(filePath) {
+  if (!filePath || !existsSync(filePath)) return 0;
+  try {
+    return readFileSync(filePath, "utf8").length;
+  } catch {
+    return 0;
+  }
+}
+
+function parseOptionalNumber(raw) {
+  if (raw == null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function resolveUsage(config = {}) {
+  const usage = config?.usage ?? {};
+  return {
+    model: usage.model ?? config?.model ?? process.env.AGENT_WORKFLOW_MODEL ?? null,
+    inputTokens: parseOptionalNumber(usage.inputTokens ?? process.env.AGENT_WORKFLOW_INPUT_TOKENS),
+    outputTokens: parseOptionalNumber(usage.outputTokens ?? process.env.AGENT_WORKFLOW_OUTPUT_TOKENS),
+    costUsd: parseOptionalNumber(usage.costUsd ?? process.env.AGENT_WORKFLOW_COST_USD),
+  };
 }
 
 function makeRunId(workflowName) {
@@ -412,7 +437,10 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
 
     if (stepKind(step) === "llm") {
       const promptPath = resolvePromptPath(wf, step);
+      const inputPath = step.inputFile ? join(ctx.runDir, step.inputFile) : null;
       const outputPath = step.outputFile ? join(ctx.runDir, step.outputFile) : null;
+      const inputChars = fileCharCount(promptPath) + fileCharCount(inputPath);
+      const { model } = resolveUsage(config);
       const startedAt = nowIso();
       manifest.status = "waiting_for_llm";
       saveManifest(config, manifest);
@@ -422,7 +450,9 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
         status: "waiting_for_llm",
         startedAt,
         artifactPath: outputPath,
-        detail: { promptFile: promptPath ? relative(resolve("."), promptPath) : null },
+        inputChars,
+        model,
+        detail: { promptFile: promptPath ? relative(resolve("."), promptPath) : null, inputChars },
       });
       traceRunUpdated(config, manifest);
       console.log(
@@ -434,7 +464,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
             step: step.id,
             description: step.description,
             promptFile: promptPath ? relative(resolve("."), promptPath) : null,
-            inputPath: step.inputFile ? join(ctx.runDir, step.inputFile) : null,
+            inputPath,
             outputPath,
             humanInput: ctx.humanInput,
             requiredFields: step.requiredFields ?? [],
@@ -641,6 +671,8 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
   }
   const ctx = makeContext(config, manifest, wf, step);
   const outputPath = step.outputFile ? join(ctx.runDir, step.outputFile) : null;
+  const outputChars = outputPath && existsSync(outputPath) ? fileCharCount(outputPath) : null;
+  const usage = resolveUsage(config);
   const checks = await runStepGate(step, ctx);
   const gate = combineGates(checks);
 
@@ -657,6 +689,8 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
       endedAt: failedAt,
       summary: failedSummary || "Gate failed",
       artifactPath: outputPath,
+      outputChars,
+      ...usage,
     });
     traceEvent(config, manifest, {
       stepId: step.id,
@@ -697,6 +731,8 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
     endedAt: envelope.timestamp,
     summary: envelope.summary,
     artifactPath: outputPath,
+    outputChars,
+    ...usage,
   });
 
   if (needsInput) {
