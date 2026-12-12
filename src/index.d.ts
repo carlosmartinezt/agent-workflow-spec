@@ -43,12 +43,21 @@ export interface TraceStoreConfig {
   path?: string;
 }
 
+export interface TriggerDef {
+  type: "manual" | "schedule" | "event";
+  cron?: string;
+  timezone?: string;
+  source?: string;
+  [key: string]: unknown;
+}
+
 export interface WorkflowConfig {
   project: string;
   defaultWorkflow?: string;
   workflowsDir?: string;
   runsDir?: string;
   trigger?: RunTrigger;
+  inputPath?: string;
   runner?: string;
   escalation?: EscalationConfig;
   traceStore?: TraceStoreConfig | string | false;
@@ -106,6 +115,7 @@ export interface WorkflowDef {
   description: string;
   schedule?: string;
   timezone?: string;
+  triggers?: TriggerDef[];
   escalation?: EscalationConfig;
   steps: StepDef[];
 }
@@ -116,6 +126,7 @@ export interface RunManifest {
   status: "running" | "waiting_for_llm" | "needs_input" | "done" | "failed";
   dryRun: boolean;
   trigger?: RunTrigger;
+  inputArtifact?: string;
   runner?: string;
   gitSha?: string;
   startedAt: string;

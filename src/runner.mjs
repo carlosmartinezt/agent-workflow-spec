@@ -15,7 +15,7 @@ import { parseYaml } from "./yaml.mjs";
 
 const DEFAULT_CONFIG = {
   project: "workflow-client",
-  defaultWorkflow: "routine",
+  defaultWorkflow: undefined,
   workflowsDir: "workflows",
   runsDir: "runs",
   scope: { allowed: [], protected: [] },
@@ -109,6 +109,7 @@ async function loadYamlWorkflow(filePath, baseDir) {
     description: raw.description ?? "",
     schedule: raw.schedule,
     timezone: raw.timezone,
+    triggers: Array.isArray(raw.triggers) ? raw.triggers : undefined,
     escalation: raw.escalation,
     steps,
     _baseDir: baseDir,
@@ -329,12 +330,31 @@ export function startRun(wf, dryRun, config = loadConfig()) {
   const trigger = normalizeTrigger(config?.trigger ?? process.env.AGENT_WORKFLOW_TRIGGER);
   const runner = config?.runner ?? process.env.AGENT_WORKFLOW_RUNNER ?? undefined;
   const gitSha = detectGitSha() ?? undefined;
+
+  let inputArtifact;
+  if (config?.inputPath) {
+    const sourcePath = resolve(config.inputPath);
+    if (!existsSync(sourcePath)) {
+      throw new Error(`Input file not found: ${sourcePath}`);
+    }
+    const parsed = JSON.parse(readFileSync(sourcePath, "utf8"));
+    const targetName = wf.steps[0]?.inputFile ?? "event.json";
+    if (/[\\/]/.test(targetName) || targetName === "." || targetName === "..") {
+      throw new Error(`Invalid input artifact name: ${targetName}`);
+    }
+    const runDir = resolve(config.runsDir ?? "runs", runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, targetName), JSON.stringify(parsed, null, 2) + "\n");
+    inputArtifact = targetName;
+  }
+
   const manifest = {
     runId,
     workflow: wf.name,
     status: "running",
     dryRun,
     trigger,
+    ...(inputArtifact ? { inputArtifact } : {}),
     ...(runner ? { runner } : {}),
     ...(gitSha ? { gitSha } : {}),
     startedAt,
@@ -344,7 +364,7 @@ export function startRun(wf, dryRun, config = loadConfig()) {
     envelopes: {},
   };
   saveManifest(config, manifest);
-  traceRunStarted(config, manifest);
+  traceRunStarted(config, manifest, inputArtifact ? { inputArtifact } : {});
   return manifest;
 }
 

@@ -45,10 +45,11 @@ function flagValue(name) {
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-const valuedFlags = new Set(["--workflows-dir", "--workflow", "--limit", "--trigger"]);
+const valuedFlags = new Set(["--workflows-dir", "--workflow", "--limit", "--trigger", "--input"]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
 const triggerOverride = flagValue("--trigger");
+const inputPathOverride = flagValue("--input");
 const limitRaw = flagValue("--limit");
 const limitValue = limitRaw ? Math.max(1, Number.parseInt(limitRaw, 10) || 20) : 20;
 
@@ -78,7 +79,7 @@ function usage() {
   agent-workflow init [targetDir]                  Scaffold minimal AGENTS.md, workflows/, and .gitignore (never overwrites existing files)
   agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
   agent-workflow list   [--workflows-dir <dir>]    List available workflows
-  agent-workflow start  [workflow] [--dry] [--trigger <manual|scheduled|event>]  Start a run and advance until the first LLM step or completion
+  agent-workflow start  [workflow] [--dry] [--trigger <manual|scheduled|event>] [--input <file>]  Start a run and advance until the first LLM step or completion
   agent-workflow answer <runId> <answerFile>       Record a human response from a UTF-8 text file
   agent-workflow next   <runId>                    Resume an existing run
   agent-workflow gate   <stepId> <runId>           Verify an LLM step's output artifact and continue
@@ -130,7 +131,11 @@ if (cmd === "start") {
     console.error(`Unknown workflow "${name}". Available: ${Object.keys(workflows).join(", ") || "none"}`);
     process.exit(1);
   }
-  const runConfig = triggerOverride ? { ...config, trigger: triggerOverride } : config;
+  const runConfig = {
+    ...config,
+    ...(triggerOverride ? { trigger: triggerOverride } : {}),
+    ...(inputPathOverride ? { inputPath: inputPathOverride } : {}),
+  };
   const manifest = startRun(wf, dryRun, runConfig);
   console.log(`Started run ${manifest.runId} (workflow: ${wf.name}, trigger: ${manifest.trigger}${dryRun ? ", dryRun" : ""})`);
   await advanceRun(wf, manifest.runId, runConfig);

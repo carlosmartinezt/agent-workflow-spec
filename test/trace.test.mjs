@@ -265,3 +265,52 @@ test("init scaffolds minimal AGENTS.md, workflows/, and .gitignore without overw
   assert.equal(existsSync(join(target, ".gitignore")), true);
   assert.equal(spawnSync("cat", [join(target, "AGENTS.md")], { encoding: "utf8" }).stdout, "custom instructions\n");
 });
+
+test("event trigger seeds initial --input JSON payload into step 1", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-workflow-event-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const wfDir = join(cwd, "workflows", "inbound");
+  mkdirSync(wfDir, { recursive: true });
+  writeFileSync(
+    join(wfDir, "steps.mjs"),
+    `export async function handle(ctx) {
+      const ev = ctx.readArtifact("event.json");
+      ctx.writeArtifact("out.json", { from: ev.from, trigger: ctx.trigger });
+      return { status: "pass", summary: "Handled " + ev.from, evidence: [] };
+    }\n`,
+  );
+  writeFileSync(
+    join(wfDir, "workflow.yaml"),
+    [
+      "name: inbound",
+      "triggers:",
+      "  - type: event",
+      "    source: email",
+      "steps:",
+      "  - id: handle",
+      "    run: ./steps.mjs#handle",
+      "    input: event.json",
+      "    output: out.json",
+      "    required: [from, trigger]",
+      "",
+    ].join("\n"),
+  );
+  const payloadPath = join(cwd, "incoming-hook.json");
+  writeFileSync(payloadPath, JSON.stringify({ from: "alice@example.com", subject: "Hello" }));
+
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const res = spawnSync(
+    process.execPath,
+    [cli, "start", "--trigger", "event", "--input", payloadPath],
+    { cwd, encoding: "utf8" },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /Handled alice@example\.com/);
+  const done = JSON.parse(res.stdout.slice(res.stdout.indexOf("{")));
+  const trace = JSON.parse(
+    spawnSync(process.execPath, [cli, "trace", done.runId, "--json"], { cwd, encoding: "utf8" }).stdout,
+  );
+  assert.equal(trace.run.trigger, "event");
+  assert.equal(trace.run.status, "done");
+  assert.equal(trace.events[0].detail.inputArtifact, "event.json");
+});

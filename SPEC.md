@@ -28,15 +28,24 @@ the instructions, and stores the result as the declared output. If a
 required file, tool, or connection is unavailable, report the affected step
 and missing requirement before executing steps that depend on it.
 
-Every run has a **trigger mode** that tells steps and hosts whether a human is
-actively present:
+### Triggers
+
+Every automation is a **workflow**; how it starts is its **trigger**. A
+workflow may declare `triggers` (or accept any trigger supported by its host),
+and every **run** records its active trigger mode so steps and hosts know
+whether a human is actively present:
 
 - `manual`: Started interactively by a human (for example in a chat session or
   terminal).
-- `scheduled`: Started automatically as part of a recurring routine, with no
-  human assumed to be watching the runner.
-- `event`: Started automatically in response to an external event (such as a
-  webhook or message), with no human assumed to be watching the runner.
+- `schedule` (run trigger `scheduled`): Started automatically by a host
+  scheduler on a clock or cron schedule, with no human assumed to be watching.
+- `event`: Started automatically by a host hook or listener in response to an
+  external event (such as an incoming email, webhook, or message), with no
+  human assumed to be watching.
+
+The host owns schedulers and event listeners. When an `event` trigger fires,
+the host passes the event payload into the new run as an initial input artifact
+(such as `event.json`) so the first step can read it like any other artifact.
 
 Hosts and workflows choose their own schedules, connectors, storage,
 approval mechanisms, and delivery behavior. Additional fields may describe
