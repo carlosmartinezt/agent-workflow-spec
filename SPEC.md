@@ -28,6 +28,16 @@ the instructions, and stores the result as the declared output. If a
 required file, tool, or connection is unavailable, report the affected step
 and missing requirement before executing steps that depend on it.
 
+Every run has a **trigger mode** that tells steps and hosts whether a human is
+actively present:
+
+- `manual`: Started interactively by a human (for example in a chat session or
+  terminal).
+- `scheduled`: Started automatically as part of a recurring routine, with no
+  human assumed to be watching the runner.
+- `event`: Started automatically in response to an external event (such as a
+  webhook or message), with no human assumed to be watching the runner.
+
 Hosts and workflows choose their own schedules, connectors, storage,
 approval mechanisms, and delivery behavior. Additional fields may describe
 these features. Authors should document any extension required for execution.
@@ -42,11 +52,16 @@ Escalations are channel-agnostic—a host may deliver them through email, chat,
 an issue tracker, a web UI, or an interactive CLI—but the escalation target
 must be explicit and agreed upon:
 
-- **Configured channel:** A workflow that can escalate (or its host
-  configuration) should declare the escalation `channel` and recipient or
-  routing target. If no escalation channel is configured, the host must ask
-  the user where escalations should be delivered (or fail preflight) rather
-  than silently leaving a local file on disk and assuming a human will see it.
+- **Configured channel by trigger mode:** A workflow that can escalate (or its
+  host configuration) should declare the escalation `channel` and recipient or
+  routing target, and may specify different targets for `manual` runs versus
+  `scheduled` or `event` runs. A `manual` run may escalate inline in the active
+  chat or CLI session; a `scheduled` or `event` run must route to an
+  asynchronous channel (such as email, chat, or an issue tracker) where the
+  intended human will actually be notified. If no escalation channel is
+  configured for the active trigger mode, the host must confirm where
+  escalations should go (or fail preflight) rather than silently leaving a
+  local file on disk.
 - **Routing:** In single-player workflows, escalations route to the workflow
   owner. In multiplayer workflows, a step or host may route an escalation to
   any designated human (by person, role, or step ownership).
@@ -73,9 +88,9 @@ Runners separate bulky step **artifacts** from structured **traces**:
 
 A trace store records three entities:
 
-1. **Runs (`runs`):** `run_id`, `workflow`, `status`, `dry_run`, optional
-   `runner` and `git_sha`, `started_at`, `updated_at`, `ended_at`,
-   `duration_ms`, and `error`.
+1. **Runs (`runs`):** `run_id`, `workflow`, `status`, `dry_run`, `trigger`
+   (`manual`, `scheduled`, or `event`), optional `runner` and `git_sha`,
+   `started_at`, `updated_at`, `ended_at`, `duration_ms`, and `error`.
 2. **Step attempts (`step_attempts`):** one row per execution attempt of a step
    (`run_id`, `step_id`, `kind`, `attempt`, `status`, `started_at`, `ended_at`,
    `duration_ms`, `summary`, `artifact_path`), preserving retries instead of

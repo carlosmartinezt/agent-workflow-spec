@@ -76,7 +76,7 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow init [dir]` | Copies the optional starter template (routine + factory examples). |
 | `npx agent-workflow doctor` | Fast preflight check (Node >=22.18, config, git, prompt files) before spending tokens. |
 | `npx agent-workflow list` | Prints loaded workflows and their step chains (`code` vs `llm`). |
-| `npx agent-workflow start [name] [--dry]` | Creates `runs/<runId>/manifest.json` and runs deterministic steps until the first LLM step or completion. |
+| `npx agent-workflow start [name] [--dry] [--trigger <manual\|scheduled\|event>]` | Creates `runs/<runId>/manifest.json` and runs deterministic steps until the first LLM step or completion. |
 | `npx agent-workflow gate <stepId> <runId>` | Verifies an LLM step's output artifact and custom gates deterministically, then advances the run. |
 | `npx agent-workflow answer <runId> <answerFile>` | Records a human response from a UTF-8 text file. |
 | `npx agent-workflow next <runId>` | Resumes an interrupted run or one with a recorded answer. |
@@ -89,6 +89,8 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 A code step can return `status: "needs_input"` with a question in `nextAction`. A model step can write `status: "needs_input"` and `question` in its output, alongside any fields required by its gate. The host relays the question and stops. When the user replies, record their answer from a text file, then resume the same run with `next`.
 
 The run manifest stores the question and answer. The paused step runs again with the response in `ctx.humanInput` for code or `humanInput` in the CLI handoff for the model. The step still decides how to proceed and must pass its regular checks. Keep run storage private when responses or artifacts contain personal data.
+
+Workflows and `config.json` can declare an `escalation` target per trigger mode (`manual`, `scheduled`, `event`) so interactive runs can escalate inline in chat while scheduled routines route to an asynchronous channel such as email or Slack. Pass `--trigger scheduled` (or set `AGENT_WORKFLOW_TRIGGER=scheduled`) for routine runs; `ctx.trigger` and `ctx.escalation` are exposed to steps and included in `NEEDS_INPUT` handoffs.
 
 An interrupted code step can run again. For actions like sending an email, use a stable operation key with a service that supports idempotency. For a daily email, use the edition date so the key stays the same even if a fresh run is started. For ambiguous delivery failures without provider idempotency, reconcile the delivery before retrying. Code handlers must honor `ctx.dryRun` before making external changes.
 

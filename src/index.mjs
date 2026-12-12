@@ -7,6 +7,7 @@ export {
   loadManifest,
   saveManifest,
   recordHumanInput,
+  resolveEscalation,
   runDoctor,
   startRun,
   advanceRun,

@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS runs (
   workflow TEXT NOT NULL,
   status TEXT NOT NULL,
   dry_run INTEGER NOT NULL DEFAULT 0,
+  trigger TEXT NOT NULL DEFAULT 'manual',
   runner TEXT,
   git_sha TEXT,
   started_at TEXT NOT NULL,
@@ -85,6 +86,10 @@ function withTraceDb(config, fn, { create = true } = {}) {
     db.exec("PRAGMA foreign_keys = ON;");
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec(SCHEMA_SQL);
+    const cols = db.prepare("PRAGMA table_info(runs)").all();
+    if (!cols.some((col) => col.name === "trigger")) {
+      db.exec("ALTER TABLE runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'manual';");
+    }
     return fn(db);
   } finally {
     db.close();
@@ -95,13 +100,14 @@ function ensureRunRow(db, manifest) {
   if (!manifest?.runId) return;
   db.prepare(`
     INSERT OR IGNORE INTO runs (
-      run_id, workflow, status, dry_run, runner, git_sha, started_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      run_id, workflow, status, dry_run, trigger, runner, git_sha, started_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     manifest.runId,
     manifest.workflow ?? "unknown",
     manifest.status ?? "running",
     manifest.dryRun ? 1 : 0,
+    manifest.trigger ?? "manual",
     manifest.runner ?? null,
     manifest.gitSha ?? null,
     manifest.startedAt ?? new Date().toISOString(),
@@ -113,8 +119,8 @@ export function traceRunStarted(config, manifest, detail = {}) {
   return withTraceDb(config, (db) => {
     db.prepare(`
       INSERT INTO runs (
-        run_id, workflow, status, dry_run, runner, git_sha, started_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        run_id, workflow, status, dry_run, trigger, runner, git_sha, started_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(run_id) DO UPDATE SET
         status = excluded.status,
         updated_at = excluded.updated_at
@@ -123,6 +129,7 @@ export function traceRunStarted(config, manifest, detail = {}) {
       manifest.workflow,
       manifest.status,
       manifest.dryRun ? 1 : 0,
+      manifest.trigger ?? "manual",
       manifest.runner ?? null,
       manifest.gitSha ?? null,
       manifest.startedAt,
@@ -138,6 +145,7 @@ export function traceRunStarted(config, manifest, detail = {}) {
       JSON.stringify({
         workflow: manifest.workflow,
         dryRun: Boolean(manifest.dryRun),
+        trigger: manifest.trigger ?? "manual",
         runner: manifest.runner ?? null,
         gitSha: manifest.gitSha ?? null,
         ...detail,
@@ -293,6 +301,7 @@ function mapRunRow(row) {
     workflow: row.workflow,
     status: row.status,
     dryRun: Boolean(row.dry_run),
+    trigger: row.trigger ?? "manual",
     runner: row.runner,
     gitSha: row.git_sha,
     startedAt: row.started_at,

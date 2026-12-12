@@ -28,9 +28,10 @@ function flagValue(name) {
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-const valuedFlags = new Set(["--workflows-dir", "--workflow", "--limit"]);
+const valuedFlags = new Set(["--workflows-dir", "--workflow", "--limit", "--trigger"]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
+const triggerOverride = flagValue("--trigger");
 const limitRaw = flagValue("--limit");
 const limitValue = limitRaw ? Math.max(1, Number.parseInt(limitRaw, 10) || 20) : 20;
 
@@ -60,7 +61,7 @@ function usage() {
   agent-workflow init [targetDir]                  Copy the optional starter template (never overwrites existing files)
   agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
   agent-workflow list   [--workflows-dir <dir>]    List available workflows
-  agent-workflow start  [workflow] [--dry]         Start a run and advance until the first LLM step or completion
+  agent-workflow start  [workflow] [--dry] [--trigger <manual|scheduled|event>]  Start a run and advance until the first LLM step or completion
   agent-workflow answer <runId> <answerFile>       Record a human response from a UTF-8 text file
   agent-workflow next   <runId>                    Resume an existing run
   agent-workflow gate   <stepId> <runId>           Verify an LLM step's output artifact and continue
@@ -108,9 +109,10 @@ if (cmd === "start") {
     console.error(`Unknown workflow "${name}". Available: ${Object.keys(workflows).join(", ") || "none"}`);
     process.exit(1);
   }
-  const manifest = startRun(wf, dryRun, config);
-  console.log(`Started run ${manifest.runId} (workflow: ${wf.name}${dryRun ? ", dryRun" : ""})`);
-  await advanceRun(wf, manifest.runId, config);
+  const runConfig = triggerOverride ? { ...config, trigger: triggerOverride } : config;
+  const manifest = startRun(wf, dryRun, runConfig);
+  console.log(`Started run ${manifest.runId} (workflow: ${wf.name}, trigger: ${manifest.trigger}${dryRun ? ", dryRun" : ""})`);
+  await advanceRun(wf, manifest.runId, runConfig);
   process.exit(process.exitCode ?? 0);
 }
 
@@ -167,9 +169,10 @@ if (cmd === "runs") {
   } else {
     for (const r of runs) {
       const mode = r.dryRun ? "dry" : "live";
+      const trig = (r.trigger ?? "manual").padEnd(9);
       const dur = formatDuration(r.durationMs).padStart(7);
       const err = r.error ? `  err=${r.error}` : "";
-      console.log(`${r.runId}  ${r.status.padEnd(15)}  ${mode.padEnd(4)}  ${dur}  ${r.workflow}${err}`);
+      console.log(`${r.runId}  ${r.status.padEnd(15)}  ${trig}  ${mode.padEnd(4)}  ${dur}  ${r.workflow}${err}`);
     }
   }
   process.exit(0);
@@ -187,7 +190,7 @@ if (cmd === "trace") {
   } else {
     const { run, steps, events } = trace;
     console.log(`Run:      ${run.runId}`);
-    console.log(`Workflow: ${run.workflow} (${run.dryRun ? "dry" : "live"})`);
+    console.log(`Workflow: ${run.workflow} (${run.trigger ?? "manual"}, ${run.dryRun ? "dry" : "live"})`);
     console.log(`Status:   ${run.status}  Duration: ${formatDuration(run.durationMs)}`);
     console.log(`Started:  ${run.startedAt}${run.endedAt ? `  Ended: ${run.endedAt}` : ""}`);
     if (run.runner || run.gitSha) {

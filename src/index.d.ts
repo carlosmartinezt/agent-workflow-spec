@@ -1,4 +1,21 @@
 export type StepStatus = "pass" | "fail" | "needs_input";
+export type RunTrigger = "manual" | "scheduled" | "event";
+
+export interface EscalationTarget {
+  channel: string;
+  to?: string | string[];
+  [key: string]: unknown;
+}
+
+export type EscalationConfig =
+  | string
+  | EscalationTarget
+  | {
+      manual?: string | EscalationTarget;
+      scheduled?: string | EscalationTarget;
+      event?: string | EscalationTarget;
+      default?: string | EscalationTarget;
+    };
 
 export interface Envelope<T = Record<string, unknown>> {
   step: string;
@@ -31,7 +48,9 @@ export interface WorkflowConfig {
   defaultWorkflow?: string;
   workflowsDir?: string;
   runsDir?: string;
+  trigger?: RunTrigger;
   runner?: string;
+  escalation?: EscalationConfig;
   traceStore?: TraceStoreConfig | string | false;
   scope?: {
     allowed?: string[];
@@ -52,6 +71,8 @@ export interface StepContext {
   runDir: string;
   config: WorkflowConfig;
   dryRun: boolean;
+  trigger: RunTrigger;
+  escalation: EscalationTarget | null;
   humanInput?: HumanInput;
   readArtifact: <T = unknown>(fileName: string) => T;
   writeArtifact: (fileName: string, data: unknown) => string;
@@ -76,6 +97,8 @@ export interface StepDef {
   gates?: Record<string, unknown>[];
   /** Optional custom deterministic gate run after the step finishes. */
   gate?: (ctx: StepContext) => Promise<GateResult>;
+  /** Optional escalation channel routing for this step. */
+  escalation?: EscalationConfig;
 }
 
 export interface WorkflowDef {
@@ -83,6 +106,7 @@ export interface WorkflowDef {
   description: string;
   schedule?: string;
   timezone?: string;
+  escalation?: EscalationConfig;
   steps: StepDef[];
 }
 
@@ -91,6 +115,7 @@ export interface RunManifest {
   workflow: string;
   status: "running" | "waiting_for_llm" | "needs_input" | "done" | "failed";
   dryRun: boolean;
+  trigger?: RunTrigger;
   runner?: string;
   gitSha?: string;
   startedAt: string;
@@ -106,6 +131,7 @@ export interface TraceRun {
   workflow: string;
   status: string;
   dryRun: boolean;
+  trigger: RunTrigger;
   runner: string | null;
   gitSha: string | null;
   startedAt: string;
@@ -155,6 +181,12 @@ export function loadConfig(configPath?: string): WorkflowConfig;
 export function runDoctor(workflows: Record<string, WorkflowDef>, config?: WorkflowConfig): boolean;
 export function startRun(wf: WorkflowDef, dryRun: boolean, config?: WorkflowConfig): RunManifest;
 export function recordHumanInput(wf: WorkflowDef, runId: string, answer: string, config?: WorkflowConfig): RunManifest;
+export function resolveEscalation(
+  wf: WorkflowDef,
+  step: StepDef | undefined,
+  trigger?: RunTrigger,
+  config?: WorkflowConfig,
+): EscalationTarget | null;
 export function advanceRun(wf: WorkflowDef, runId: string, config?: WorkflowConfig): Promise<RunManifest>;
 export function verifyLlmGate(wf: WorkflowDef, stepId: string, runId: string, config?: WorkflowConfig): Promise<RunManifest>;
 export function listRuns(config?: WorkflowConfig): RunManifest[];

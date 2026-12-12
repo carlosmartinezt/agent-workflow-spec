@@ -23,6 +23,29 @@ const DEFAULT_CONFIG = {
 
 const WORKFLOW_EXT = /\.(ts|mts|mjs|js)$/;
 const YAML_EXT = /\.(yaml|yml)$/;
+const VALID_TRIGGERS = new Set(["manual", "scheduled", "event"]);
+
+function normalizeTrigger(raw) {
+  if (raw == null || raw === "") return "manual";
+  const value = String(raw).trim().toLowerCase();
+  if (!VALID_TRIGGERS.has(value)) {
+    throw new Error(`Invalid trigger "${raw}". Expected one of: manual, scheduled, event.`);
+  }
+  return value;
+}
+
+/** Resolve the escalation target for a step and trigger mode (step > workflow > config). */
+export function resolveEscalation(wf, step, trigger = "manual", config = {}) {
+  const cfg = step?.escalation ?? wf?.escalation ?? config?.escalation;
+  if (!cfg) return null;
+  if (typeof cfg === "string") return { channel: cfg };
+  const byTrigger = cfg[trigger] ?? cfg.default;
+  if (byTrigger) {
+    return typeof byTrigger === "string" ? { channel: byTrigger } : byTrigger;
+  }
+  if (cfg.channel) return cfg;
+  return null;
+}
 
 export function defineWorkflow(def) {
   if (!def?.name || !Array.isArray(def?.steps) || def.steps.length === 0) {
@@ -67,6 +90,7 @@ async function loadYamlWorkflow(filePath, baseDir) {
       outputFile: s.outputFile ?? s.output,
       requiredFields: s.requiredFields ?? s.required,
       gates: Array.isArray(s.gates) ? s.gates : undefined,
+      escalation: s.escalation,
     };
     if (typeof s.run === "string") {
       const { fn, error } = await resolveModuleFunction(s.run, baseDir);
@@ -85,6 +109,7 @@ async function loadYamlWorkflow(filePath, baseDir) {
     description: raw.description ?? "",
     schedule: raw.schedule,
     timezone: raw.timezone,
+    escalation: raw.escalation,
     steps,
     _baseDir: baseDir,
     _sourceFile: filePath,
@@ -214,14 +239,17 @@ export function recordHumanInput(wf, runId, answer, config = loadConfig()) {
   return manifest;
 }
 
-function makeContext(config, manifest, stepId) {
+function makeContext(config, manifest, wf, step) {
   const runDir = resolve(config.runsDir ?? "runs", manifest.runId);
+  const trigger = manifest.trigger ?? "manual";
   return {
     runId: manifest.runId,
     runDir,
     config,
     dryRun: manifest.dryRun,
-    humanInput: manifest.humanInputs?.findLast((input) => input.step === stepId),
+    trigger,
+    escalation: resolveEscalation(wf, step, trigger, config),
+    humanInput: manifest.humanInputs?.findLast((input) => input.step === step.id),
     readArtifact: (fileName) => JSON.parse(readFileSync(join(runDir, fileName), "utf8")),
     writeArtifact: (fileName, data) => {
       const p = join(runDir, fileName);
@@ -298,6 +326,7 @@ export function runDoctor(workflows, config = loadConfig()) {
 export function startRun(wf, dryRun, config = loadConfig()) {
   const runId = makeRunId(wf.name);
   const startedAt = nowIso();
+  const trigger = normalizeTrigger(config?.trigger ?? process.env.AGENT_WORKFLOW_TRIGGER);
   const runner = config?.runner ?? process.env.AGENT_WORKFLOW_RUNNER ?? undefined;
   const gitSha = detectGitSha() ?? undefined;
   const manifest = {
@@ -305,6 +334,7 @@ export function startRun(wf, dryRun, config = loadConfig()) {
     workflow: wf.name,
     status: "running",
     dryRun,
+    trigger,
     ...(runner ? { runner } : {}),
     ...(gitSha ? { gitSha } : {}),
     startedAt,
@@ -341,7 +371,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
 
   while (manifest.currentStepIndex < wf.steps.length) {
     const step = wf.steps[manifest.currentStepIndex];
-    const ctx = makeContext(config, manifest, step.id);
+    const ctx = makeContext(config, manifest, wf, step);
 
     if (stepKind(step) === "llm") {
       const promptPath = resolvePromptPath(wf, step);
@@ -441,7 +471,12 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
         stepId: step.id,
         eventType: "step.needs_input",
         timestamp: envelope.timestamp,
-        detail: { summary: envelope.summary, question: envelope.nextAction ?? envelope.summary },
+        detail: {
+          summary: envelope.summary,
+          question: envelope.nextAction ?? envelope.summary,
+          trigger: ctx.trigger,
+          escalation: ctx.escalation,
+        },
       });
       traceRunUpdated(config, manifest);
       console.log(
@@ -450,6 +485,8 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
             action: "NEEDS_INPUT",
             runId: manifest.runId,
             step: step.id,
+            trigger: ctx.trigger,
+            escalation: ctx.escalation,
             summary: envelope.summary,
             nextAction: envelope.nextAction ?? "Wait for human input, then record it with `npx agent-workflow answer <runId> <answerFile>` and resume with `next`.",
           },
@@ -565,7 +602,7 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
   if (manifest.status !== "waiting_for_llm" || stepKind(step) !== "llm") {
     throw new Error("Run is not waiting for LLM output. Use next to resume after recording human input.");
   }
-  const ctx = makeContext(config, manifest, step.id);
+  const ctx = makeContext(config, manifest, wf, step);
   const outputPath = step.outputFile ? join(ctx.runDir, step.outputFile) : null;
   const checks = await runStepGate(step, ctx);
   const gate = combineGates(checks);
@@ -632,10 +669,28 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
       stepId: step.id,
       eventType: "step.needs_input",
       timestamp: envelope.timestamp,
-      detail: { summary: envelope.summary, question: envelope.nextAction },
+      detail: {
+        summary: envelope.summary,
+        question: envelope.nextAction,
+        trigger: ctx.trigger,
+        escalation: ctx.escalation,
+      },
     });
     traceRunUpdated(config, manifest);
-    console.log(JSON.stringify({ action: "NEEDS_INPUT", runId, step: step.id, question: envelope.nextAction }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          action: "NEEDS_INPUT",
+          runId,
+          step: step.id,
+          trigger: ctx.trigger,
+          escalation: ctx.escalation,
+          question: envelope.nextAction,
+        },
+        null,
+        2,
+      ),
+    );
     return manifest;
   }
 

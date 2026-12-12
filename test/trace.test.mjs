@@ -11,6 +11,7 @@ import {
   getTraceStorePath,
   listTraceRuns,
   recordHumanInput,
+  resolveEscalation,
   startRun,
   verifyLlmGate,
 } from "../src/index.mjs";
@@ -194,4 +195,60 @@ test("CLI runs and trace commands inspect traces.sqlite and traceStore: false di
   assert.equal(getTraceStorePath(disabledConfig), null);
   startRun({ name: "noop", steps: [] }, true, disabledConfig);
   assert.equal(existsSync(join(disabledDir, "traces.sqlite")), false);
+});
+
+test("trigger modes route escalations differently for manual vs scheduled runs", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-workflow-trigger-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "workflows"));
+  writeFileSync(
+    join(cwd, "workflows", "brief.yaml"),
+    [
+      "name: brief",
+      "escalation:",
+      "  manual:",
+      "    channel: chat",
+      "  scheduled:",
+      "    channel: email",
+      "    to: [OWNER_EMAIL]",
+      "steps:",
+      "  - id: review",
+      "    prompt: ./review.md",
+      "    output: review.json",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(join(cwd, "workflows", "review.md"), "Review the draft.");
+
+  const wf = {
+    name: "brief",
+    escalation: {
+      manual: { channel: "chat" },
+      scheduled: { channel: "email", to: ["OWNER_EMAIL"] },
+    },
+    steps: [{ id: "review" }],
+  };
+  assert.deepEqual(resolveEscalation(wf, wf.steps[0], "manual"), { channel: "chat" });
+  assert.deepEqual(resolveEscalation(wf, wf.steps[0], "scheduled"), { channel: "email", to: ["OWNER_EMAIL"] });
+
+  const cli = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
+  const call = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+
+  const start = call("start", "brief", "--dry", "--trigger", "scheduled");
+  assert.equal(start.status, 0, start.stderr);
+  const { runId, outputPath } = JSON.parse(start.stdout.slice(start.stdout.indexOf("{")));
+  writeFileSync(outputPath, JSON.stringify({ status: "needs_input", question: "Approve send?" }));
+
+  const gated = call("gate", "review", runId);
+  assert.equal(gated.status, 0, gated.stderr);
+  const handoff = JSON.parse(gated.stdout);
+  assert.equal(handoff.action, "NEEDS_INPUT");
+  assert.equal(handoff.trigger, "scheduled");
+  assert.deepEqual(handoff.escalation, { channel: "email", to: ["OWNER_EMAIL"] });
+
+  const trace = JSON.parse(call("trace", runId, "--json").stdout);
+  assert.equal(trace.run.trigger, "scheduled");
+  const escEvent = trace.events.find((e) => e.eventType === "step.needs_input");
+  assert.equal(escEvent.detail.trigger, "scheduled");
+  assert.deepEqual(escEvent.detail.escalation, { channel: "email", to: ["OWNER_EMAIL"] });
 });

@@ -35,6 +35,7 @@ The same workflow format should scale cleanly from a solo setup to a shared mult
 Escalations are a first-class concept in the workflow specification. When an agent hits ambiguity, risk, or a required approval, it pauses cleanly instead of guessing.
 
 - **Channel-agnostic:** An escalation is not tied to any single app. Depending on the host and user preference, it can be delivered over email, chat, an issue tracker, a dedicated inbox, or a CLI prompt.
+- **Trigger-aware:** Workflows distinguish between **manual** runs (where a human is actively present and escalations can happen inline in the chat or terminal) and **scheduled or event-driven** routines (where no one is watching the runner, so escalations must route to an asynchronous channel).
 - **Flexible routing:** In single-player mode, escalations go to the workflow owner. In multiplayer mode, an escalation can route to any designated human—by person, role, or step ownership—so the right decision-maker answers without creating a bottleneck.
 - **Resumable and auditable:** Once a human responds, the decision is recorded and the workflow resumes from the paused step rather than starting over.
 
