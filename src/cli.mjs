@@ -15,10 +15,17 @@ import {
   verifyLlmGate,
 } from "./runner.mjs";
 import { getRunTrace, listTraceRuns } from "./trace.mjs";
+import { evaluateDueWorkflows } from "./due.mjs";
 
 const STARTER_AGENTS_MD = `# Agent Workflow Loop
 
 You are the runtime for this repository. Code owns deterministic steps, gates, and trace state; you perform \`prompt\` steps and follow the CLI handoffs.
+
+## Ephemeral runner and dispatcher
+- Treat the runner as ephemeral and disposable. Every run must work from a brand-new chat, agent, or sandbox with zero local disk history.
+- Local \`runs/\` files are scratch space only. Derive watermarks, deduplication, and state checks from external systems of record (Slack history, GitHub issues or PRs, Notion, email, etc.).
+- On a scheduled heartbeat tick (for example, one hourly routine for the whole repo), run \`npx agent-workflow due --json\` to see which workflows are due by schedule or \`mode: poll\` event trigger, and start only those workflows.
+- If a triggered run checks its sources and finds nothing new or nothing clearing the bar, exit silently as a \`noop\` without notifying the user.
 
 ## How to run
 1. Run \`npx agent-workflow doctor\` first. Stop if any check fails.
@@ -29,8 +36,8 @@ You are the runtime for this repository. Code owns deterministic steps, gates, a
    - \`RUN_LLM_STEP\`: read \`promptFile\` and \`inputPath\`, do the judgment work, write valid JSON with \`requiredFields\` to \`outputPath\`, then run \`nextCommand\` (\`npx agent-workflow gate <step> <runId>\`). Pass \`--model\`, \`--input-tokens\`, \`--output-tokens\`, and \`--cost-usd\` if your runtime reports exact usage.
    - \`NEEDS_INPUT\`: deliver the question and any review artifact through the resolved \`escalation\` channel for this run's \`trigger\` mode (or ask the user where escalations should go if none is configured), then stop. Record their response with \`npx agent-workflow answer <runId> <answerFile>\` and resume with \`npx agent-workflow next <runId>\`.
    - \`GATE_FAILED\`: fix the failing checks and re-run \`gate\`.
-   - \`WORKFLOW_DONE\`: summarize the result and finish.
-4. \`runs/\` is owned by the runner—never create ad-hoc folders inside \`runs/\`. Put throwaway dev previews in \`/tmp\` and verify changes with a real \`npx agent-workflow start <workflow> --dry\` run.
+   - \`WORKFLOW_DONE\`: summarize the result and finish (or stay silent for a \`noop\` run).
+4. \`runs/\` is owned by the runner. Never create ad-hoc folders inside \`runs/\`. Put throwaway dev previews in \`/tmp\` and verify changes with a real \`npx agent-workflow start <workflow> --dry\` run.
 5. Inspect run history, durations, retries, and token/cost traces with \`npx agent-workflow runs\` and \`npx agent-workflow trace <runId>\`.
 `;
 
@@ -62,6 +69,8 @@ const valuedFlags = new Set([
   "--input-tokens",
   "--output-tokens",
   "--cost-usd",
+  "--now",
+  "--window-minutes",
 ]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
@@ -75,6 +84,8 @@ const modelFlag = flagValue("--model");
 const inputTokensRaw = flagValue("--input-tokens");
 const outputTokensRaw = flagValue("--output-tokens");
 const costUsdRaw = flagValue("--cost-usd");
+const nowFlag = flagValue("--now");
+const windowMinutesRaw = flagValue("--window-minutes");
 
 function parseNonNegNumber(raw, flagName) {
   if (raw == null) return undefined;
@@ -112,6 +123,7 @@ function usage() {
   agent-workflow init [targetDir]                  Scaffold minimal AGENTS.md, workflows/, and .gitignore (never overwrites existing files)
   agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
   agent-workflow list   [--workflows-dir <dir>]    List available workflows
+  agent-workflow due    [--now <iso>] [--window-minutes <n>] [--json]  List workflows due in the current window (schedules + polling event triggers)
   agent-workflow start  [workflow] [--dry] [--trigger <manual|scheduled|event>] [--input <file>]  Start a run and advance until the first LLM step or completion
   agent-workflow answer <runId> <answerFile>       Record a human response from a UTF-8 text file
   agent-workflow next   <runId>                    Resume an existing run
@@ -154,6 +166,29 @@ if (cmd === "list") {
   for (const wf of list) {
     const chain = wf.steps.map((s) => `${s.id}[${stepKind(s)}]`).join(" -> ");
     console.log(`${wf.name}: ${wf.description}\n  ${chain}`);
+  }
+  process.exit(0);
+}
+
+if (cmd === "due") {
+  let result;
+  try {
+    const options = {};
+    if (nowFlag !== undefined) options.now = nowFlag;
+    if (windowMinutesRaw !== undefined) options.windowMinutes = windowMinutesRaw;
+    result = evaluateDueWorkflows(workflows, options);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
+  if (jsonOutput) {
+    console.log(JSON.stringify(result, null, 2));
+  } else if (result.due.length === 0) {
+    console.log(`No workflows due (window: ${result.windowMinutes}m ending ${result.now}).`);
+  } else {
+    for (const item of result.due) {
+      console.log(`${item.workflow.padEnd(24)}  ${item.trigger.padEnd(8)}  ${item.reason}`);
+    }
   }
   process.exit(0);
 }

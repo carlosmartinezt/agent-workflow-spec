@@ -1,4 +1,4 @@
-export type StepStatus = "pass" | "fail" | "needs_input";
+export type StepStatus = "pass" | "fail" | "needs_input" | "noop";
 export type RunTrigger = "manual" | "scheduled" | "event";
 
 export interface EscalationTarget {
@@ -48,6 +48,7 @@ export interface TriggerDef {
   cron?: string;
   timezone?: string;
   source?: string;
+  mode?: "push" | "poll";
   [key: string]: unknown;
 }
 
@@ -240,6 +241,30 @@ export function verifyLlmGate(wf: WorkflowDef, stepId: string, runId: string, co
 export function listRuns(config?: WorkflowConfig): RunManifest[];
 export function pruneRuns(config?: WorkflowConfig, options?: PruneOptions): PruneResult;
 export function loadWorkflows(dir?: string): Promise<Record<string, WorkflowDef>>;
+export interface DueOptions {
+  now?: Date | string | number;
+  windowMinutes?: number;
+}
+
+export interface DueItem {
+  workflow: string;
+  trigger: "schedule" | "event";
+  reason: string;
+  cron?: string;
+  timezone?: string;
+  matchedAt?: string;
+  source?: string;
+  mode?: "poll";
+}
+
+export interface DueResult {
+  now: string;
+  windowMinutes: number;
+  due: DueItem[];
+}
+
 export function getTraceStorePath(config?: WorkflowConfig): string | null;
 export function listTraceRuns(config?: WorkflowConfig, options?: { workflow?: string; limit?: number }): TraceRun[];
 export function getRunTrace(config?: WorkflowConfig, runId?: string): RunTrace | null;
+export function evaluateDueWorkflows(workflows: Record<string, WorkflowDef>, options?: DueOptions): DueResult;
+export function matchesCron(cronOrExpr: string | object, date: Date, timeZone?: string): boolean;

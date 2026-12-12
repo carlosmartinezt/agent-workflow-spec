@@ -48,6 +48,7 @@ triggers:
     timezone: America/New_York
   - type: event
     source: email
+    mode: push        # "push" (default webhook/hook) or "poll" (checked on heartbeat)
 escalation:
   manual:
     channel: chat
@@ -82,6 +83,7 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow init [dir]` | Scaffolds minimal `AGENTS.md`, empty `workflows/`, and `.gitignore` (never overwrites existing files). |
 | `npx agent-workflow doctor` | Fast preflight check (Node >=22.18, config, git, prompt files) before spending tokens. |
 | `npx agent-workflow list` | Prints loaded workflows and their step chains (`code` vs `llm`). |
+| `npx agent-workflow due [--now <iso>] [--window-minutes <n>] [--json]` | Evaluates schedule triggers (honoring `timezone`) and `event` triggers with `mode: poll` to list workflows due in the current window (default 60 minutes). |
 | `npx agent-workflow start [name] [--dry] [--trigger <manual\|scheduled\|event>] [--input <file>]` | Creates `runs/<runId>/manifest.json` (seeding an optional event payload JSON) and advances until the first LLM step or completion. |
 | `npx agent-workflow gate <stepId> <runId> [--model <name>] [--input-tokens <n>] [--output-tokens <n>] [--cost-usd <n>]` | Verifies an LLM step's output artifact and custom gates deterministically, records usage/estimates, and advances the run. |
 | `npx agent-workflow answer <runId> <answerFile>` | Records a human response from a UTF-8 text file. |
@@ -90,6 +92,12 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `runs/traces.sqlite`. |
 | `npx agent-workflow trace <runId> [--json]` | Prints step attempts, durations, retries, and lifecycle events for a run. |
 | `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `runs/traces.sqlite`. |
+
+## Ephemeral single-routine dispatcher
+
+The default host pattern is one recurring heartbeat routine per repository (for example, hourly). On each tick, run `npx agent-workflow due --json` to find which workflows are due by schedule or `mode: poll` event trigger, and start only those workflows.
+
+Runners are ephemeral and disposable: every run must work cleanly from a brand-new chat, agent, or sandbox with zero local disk history. Treat `runs/` as local scratch space and derive watermarks and deduplication from external systems of record (Slack, GitHub, Notion, email, etc.). When a triggered run finds nothing new or nothing clearing the bar, exit silently as a `noop` without notifying the user.
 
 ## Human input and retries
 

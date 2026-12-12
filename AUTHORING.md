@@ -12,7 +12,12 @@ and email it to us.”
 3. Put choices the user may change, such as feeds and recipients, in readable
    configuration. Keep credentials in the host. Document how code is invoked
    and which connected tools live execution requires.
-4. Preview the workflow with sample input. Show the user the proposed output
+4. Design every workflow for an ephemeral runner. Do not depend on local `runs/`
+   files from earlier runs. Derive watermarks and deduplication from external
+   systems of record (Slack history, GitHub issues or PRs, Notion, email). Use
+   `mode: poll` on `event` triggers when push webhooks are unavailable, and exit
+   silently as `noop` when nothing new clears the bar.
+5. Preview the workflow with sample input. Show the user the proposed output
    and destinations. Report any missing connection accurately.
 
 ## Change an existing routine
