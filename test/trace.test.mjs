@@ -158,7 +158,7 @@ test("CLI runs and trace commands inspect traces.sqlite and traceStore: false di
   );
   writeFileSync(join(cwd, "workflows", "step1.md"), "Write out.json.");
 
-  const cli = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
   const call = (...args) =>
     spawnSync(process.execPath, [cli, ...args], {
       cwd,
@@ -231,7 +231,7 @@ test("trigger modes route escalations differently for manual vs scheduled runs",
   assert.deepEqual(resolveEscalation(wf, wf.steps[0], "manual"), { channel: "chat" });
   assert.deepEqual(resolveEscalation(wf, wf.steps[0], "scheduled"), { channel: "email", to: ["OWNER_EMAIL"] });
 
-  const cli = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
   const call = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
 
   const start = call("start", "brief", "--dry", "--trigger", "scheduled");
@@ -251,4 +251,17 @@ test("trigger modes route escalations differently for manual vs scheduled runs",
   const escEvent = trace.events.find((e) => e.eventType === "step.needs_input");
   assert.equal(escEvent.detail.trigger, "scheduled");
   assert.deepEqual(escEvent.detail.escalation, { channel: "email", to: ["OWNER_EMAIL"] });
+});
+
+test("init scaffolds minimal AGENTS.md, workflows/, and .gitignore without overwriting existing files", (t) => {
+  const target = mkdtempSync(join(tmpdir(), "agent-workflow-init-"));
+  t.after(() => rmSync(target, { recursive: true, force: true }));
+  writeFileSync(join(target, "AGENTS.md"), "custom instructions\n");
+
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const res = spawnSync(process.execPath, [cli, "init", target], { encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(existsSync(join(target, "workflows")), true);
+  assert.equal(existsSync(join(target, ".gitignore")), true);
+  assert.equal(spawnSync("cat", [join(target, "AGENTS.md")], { encoding: "utf8" }).stdout, "custom instructions\n");
 });

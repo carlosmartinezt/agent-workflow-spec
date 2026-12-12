@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-import { cpSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   advanceRun,
   listRuns,
@@ -13,11 +12,29 @@ import {
   startRun,
   stepKind,
   verifyLlmGate,
-} from "../src/runner.mjs";
-import { getRunTrace, listTraceRuns } from "../src/trace.mjs";
+} from "./runner.mjs";
+import { getRunTrace, listTraceRuns } from "./trace.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const TEMPLATE_DIR = resolve(__dirname, "..", "template");
+const STARTER_AGENTS_MD = `# Agent Workflow Loop
+
+You are the runtime for this repository. Code owns deterministic steps, gates, and trace state; you perform \`prompt\` steps and follow the CLI handoffs.
+
+## How to run
+1. Run \`npx agent-workflow doctor\` first. Stop if any check fails.
+2. Start a run: \`npx agent-workflow start <workflow>\` (pass \`--dry\` for a preview, or \`--trigger scheduled\` for background routines).
+3. Follow the JSON action printed by the CLI:
+   - \`RUN_LLM_STEP\`: read \`promptFile\` and \`inputPath\`, do the judgment work, write valid JSON with \`requiredFields\` to \`outputPath\`, then run \`nextCommand\` (\`npx agent-workflow gate <step> <runId>\`).
+   - \`NEEDS_INPUT\`: deliver the question and any review artifact through the resolved \`escalation\` channel for this run's \`trigger\` mode (or ask the user where escalations should go if none is configured), then stop. Record their response with \`npx agent-workflow answer <runId> <answerFile>\` and resume with \`npx agent-workflow next <runId>\`.
+   - \`GATE_FAILED\`: fix the failing checks and re-run \`gate\`.
+   - \`WORKFLOW_DONE\`: summarize the result and finish.
+4. Inspect run history and step timings anytime with \`npx agent-workflow runs\` and \`npx agent-workflow trace <runId>\`.
+`;
+
+const STARTER_GITIGNORE = `node_modules/
+runs/
+.env
+.env.*
+`;
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry");
@@ -58,7 +75,7 @@ function formatDuration(ms) {
 
 function usage() {
   console.error(`Usage:
-  agent-workflow init [targetDir]                  Copy the optional starter template (never overwrites existing files)
+  agent-workflow init [targetDir]                  Scaffold minimal AGENTS.md, workflows/, and .gitignore (never overwrites existing files)
   agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
   agent-workflow list   [--workflows-dir <dir>]    List available workflows
   agent-workflow start  [workflow] [--dry] [--trigger <manual|scheduled|event>]  Start a run and advance until the first LLM step or completion
@@ -75,9 +92,13 @@ if (!cmd || cmd === "help") usage();
 
 if (cmd === "init") {
   const target = resolve(arg1 ?? ".");
-  cpSync(TEMPLATE_DIR, target, { recursive: true, force: false, errorOnExist: false });
-  console.log(`Initialized starter structure in ${target} (existing files were left untouched).`);
-  console.log("Next: run `npx agent-workflow doctor`");
+  mkdirSync(join(target, "workflows"), { recursive: true });
+  const agentsPath = join(target, "AGENTS.md");
+  if (!existsSync(agentsPath)) writeFileSync(agentsPath, STARTER_AGENTS_MD);
+  const gitignorePath = join(target, ".gitignore");
+  if (!existsSync(gitignorePath)) writeFileSync(gitignorePath, STARTER_GITIGNORE);
+  console.log(`Initialized agent-workflow in ${target} (existing files were left untouched).`);
+  console.log("Next: describe the workflow you want to your agent with SPEC.md, then run `npx agent-workflow doctor`.");
   process.exit(0);
 }
 

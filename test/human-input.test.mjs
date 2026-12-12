@@ -47,7 +47,7 @@ test("separate CLI invocations hand a recorded answer back to the paused model s
     "name: brief", "steps:", "  - id: review", "    prompt: ./review.md", "    output: review.json", "",
   ].join("\n"));
   writeFileSync(join(cwd, "workflows", "review.md"), "Review the draft.");
-  const cli = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
   const call = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
   const start = call("start", "brief");
   assert.equal(start.status, 0, start.stderr);

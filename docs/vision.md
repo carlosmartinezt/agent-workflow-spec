@@ -19,6 +19,12 @@ Over time, that line moves as trust grows. The goal of `agent-workflow-spec` is 
 
 ---
 
+## Authoring: Plain Language to Workflow Code
+
+Creating a workflow should not start with hand-writing boilerplate or copying a rigid template. A person should only need to describe what they want to achieve in plain human language and point their AI agent to the specification. The agent translates that intent into a clean `workflow.yaml`, deterministic code steps, focused judgment prompts, and explicit escalation rules—then previews it before going live.
+
+---
+
 ## Single-Player and Multiplayer
 
 Workflows built on this spec support two operating modes:

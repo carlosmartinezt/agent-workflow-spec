@@ -14,7 +14,7 @@ The included CLI supports the draft format and additional features, including Ty
 npm install github:carlosmartinezt/agent-workflow
 ```
 
-Optional: scaffold the recommended self-contained workflow layout (never overwrites existing files):
+Optional: scaffold the minimal runner files (`AGENTS.md`, `workflows/`, and `.gitignore`, never overwriting existing files):
 
 ```bash
 npx agent-workflow init
@@ -73,7 +73,7 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 
 | Command | What it does |
 |---|---|
-| `npx agent-workflow init [dir]` | Copies the optional starter template (routine + factory examples). |
+| `npx agent-workflow init [dir]` | Scaffolds minimal `AGENTS.md`, empty `workflows/`, and `.gitignore` (never overwrites existing files). |
 | `npx agent-workflow doctor` | Fast preflight check (Node >=22.18, config, git, prompt files) before spending tokens. |
 | `npx agent-workflow list` | Prints loaded workflows and their step chains (`code` vs `llm`). |
 | `npx agent-workflow start [name] [--dry] [--trigger <manual\|scheduled\|event>]` | Creates `runs/<runId>/manifest.json` and runs deterministic steps until the first LLM step or completion. |
