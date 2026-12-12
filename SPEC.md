@@ -41,17 +41,49 @@ whether a human is actively present:
   terminal).
 - `schedule` (run trigger `scheduled`): Started automatically by a host
   scheduler on a clock or cron schedule, with no human assumed to be watching.
-- `event`: Started automatically by a host hook or listener in response to an
-  external event (such as an incoming email, webhook, or message), with no
-  human assumed to be watching.
-
-The host owns schedulers and event listeners. When an `event` trigger fires,
-the host passes the event payload into the new run as an initial input artifact
-(such as `event.json`) so the first step can read it like any other artifact.
+- `event`: Started automatically in response to an external event (such as an
+  incoming email, webhook, or message), with no human assumed to be watching.
+  Event triggers support an optional `mode`:
+  - `mode: push` (default): Started by a host webhook or push hook. When a push
+    event trigger fires, the host passes the event payload into the new run as
+    an initial input artifact (such as `event.json`) so the first step can read
+    it like any other artifact.
+  - `mode: poll`: Checked on the dispatcher heartbeat when push webhooks are
+    unavailable or blocked by admin controls. The workflow's first step checks
+    the external source for new items.
 
 Hosts and workflows choose their own schedules, connectors, storage,
 approval mechanisms, and delivery behavior. Additional fields may describe
 these features. Authors should document any extension required for execution.
+
+### Single-routine dispatcher
+
+The default host pattern is one recurring heartbeat routine per repository (for
+example, hourly). On each tick, the runner evaluates every `workflow.yaml` in
+the repository (for example with `agent-workflow due`) and starts only the
+workflows that are due by their `schedule` cron (in the trigger's `timezone`)
+or that declare an `event` trigger with `mode: poll`. This keeps scheduling
+declarative inside `workflow.yaml` without maintaining a separate host job per
+workflow.
+
+### Ephemeral runner and externalized state
+
+The agent runner is ephemeral and disposable. Any run must work cleanly from a
+brand-new chat, agent, or sandbox with zero local disk history.
+
+- Local `runs/` files are scratch space for the active run only. External trace
+  or state stores are optional future extensions, not a requirement for
+  correctness.
+- Due checks, watermarks, and deduplication must derive from external systems
+  of record (such as Slack history, GitHub issues or pull requests, Notion
+  pages, or sent email) rather than local state files.
+
+### Silent no-op outcome
+
+`noop` (silent exit) is a first-class step and run outcome. When a triggered
+run checks its external sources and finds nothing new or nothing clearing the
+configured bar, the step or run exits cleanly as `noop`. The runner records a
+clean trace for the run and does not notify or interrupt the user.
 
 ## Escalations
 

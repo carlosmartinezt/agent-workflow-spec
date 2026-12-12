@@ -90,7 +90,8 @@ A workflow repository should work with **any** AI agent that has access to the u
 At the same time, **waking an LLM on a frequent timer just to check whether work exists does not scale**:
 
 - **Zero-token dispatch (sustainable model):** An always-on host (a server, cron runner, or cloud platform) evaluates schedules and event hooks deterministically in code with **zero LLM tokens**, runs leading code steps, and only wakes an AI agent when a trigger actually fires and a `prompt` step needs judgment.
-- **Host-scheduled agents (zero-infra start):** When running directly on a hosted agent platform that owns the user's connectors and cloud runtime (avoiding dependence on a personal laptop), matching schedules to each workflow's declared cadence—or letting the agent schedule itself from `workflow.yaml`—minimizes wasted wakeups.
+- **Single-routine heartbeat dispatcher (default pattern):** Run one recurring heartbeat routine per repository (for example, hourly). On each tick, evaluate every `workflow.yaml` with `agent-workflow due` and start only workflows due by schedule or a `mode: poll` event trigger (used when push webhooks are unavailable or blocked by admin controls).
+- **Ephemeral runners and silent `noop` exits:** Runners are disposable and must work from a brand-new chat or sandbox with zero local disk history. Local `runs/` files are scratch space only; watermarks and deduplication live in external systems of record (Slack, GitHub, Notion, email). When a triggered run finds nothing new or nothing clearing the bar, it exits cleanly as a silent `noop` without interrupting the user.
 
 ---
 

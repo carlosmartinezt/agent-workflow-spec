@@ -12,6 +12,9 @@
   "bin": {
     "agent-workflow": "./src/cli.mjs"
   },
+  "scripts": {
+    "test": "node --test"
+  },
   "files": [
     "src/",
     "SPEC.md",
