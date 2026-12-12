@@ -1,4 +1,21 @@
 export type StepStatus = "pass" | "fail" | "needs_input";
+export type RunTrigger = "manual" | "scheduled" | "event";
+
+export interface EscalationTarget {
+  channel: string;
+  to?: string | string[];
+  [key: string]: unknown;
+}
+
+export type EscalationConfig =
+  | string
+  | EscalationTarget
+  | {
+      manual?: string | EscalationTarget;
+      scheduled?: string | EscalationTarget;
+      event?: string | EscalationTarget;
+      default?: string | EscalationTarget;
+    };
 
 export interface Envelope<T = Record<string, unknown>> {
   step: string;
@@ -21,11 +38,38 @@ export interface GateResult {
   checks: GateCheck[];
 }
 
+export interface TraceStoreConfig {
+  type?: "sqlite" | "none";
+  path?: string;
+}
+
+export interface TriggerDef {
+  type: "manual" | "schedule" | "event";
+  cron?: string;
+  timezone?: string;
+  source?: string;
+  [key: string]: unknown;
+}
+
+export interface StepUsage {
+  model?: string | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  costUsd?: number | null;
+}
+
 export interface WorkflowConfig {
   project: string;
   defaultWorkflow?: string;
   workflowsDir?: string;
   runsDir?: string;
+  trigger?: RunTrigger;
+  inputPath?: string;
+  runner?: string;
+  model?: string;
+  usage?: StepUsage;
+  escalation?: EscalationConfig;
+  traceStore?: TraceStoreConfig | string | false;
   scope?: {
     allowed?: string[];
     protected?: string[];
@@ -45,6 +89,8 @@ export interface StepContext {
   runDir: string;
   config: WorkflowConfig;
   dryRun: boolean;
+  trigger: RunTrigger;
+  escalation: EscalationTarget | null;
   humanInput?: HumanInput;
   readArtifact: <T = unknown>(fileName: string) => T;
   writeArtifact: (fileName: string, data: unknown) => string;
@@ -69,6 +115,8 @@ export interface StepDef {
   gates?: Record<string, unknown>[];
   /** Optional custom deterministic gate run after the step finishes. */
   gate?: (ctx: StepContext) => Promise<GateResult>;
+  /** Optional escalation channel routing for this step. */
+  escalation?: EscalationConfig;
 }
 
 export interface WorkflowDef {
@@ -76,6 +124,8 @@ export interface WorkflowDef {
   description: string;
   schedule?: string;
   timezone?: string;
+  triggers?: TriggerDef[];
+  escalation?: EscalationConfig;
   steps: StepDef[];
 }
 
@@ -84,12 +134,88 @@ export interface RunManifest {
   workflow: string;
   status: "running" | "waiting_for_llm" | "needs_input" | "done" | "failed";
   dryRun: boolean;
+  trigger?: RunTrigger;
+  inputArtifact?: string;
+  runner?: string;
+  gitSha?: string;
   startedAt: string;
   updatedAt: string;
   currentStepIndex: number;
   completedSteps: string[];
   humanInputs?: HumanInput[];
   envelopes: Record<string, Envelope>;
+}
+
+export interface TraceRun {
+  runId: string;
+  workflow: string;
+  status: string;
+  dryRun: boolean;
+  trigger: RunTrigger;
+  runner: string | null;
+  gitSha: string | null;
+  startedAt: string;
+  updatedAt: string;
+  endedAt: string | null;
+  durationMs: number | null;
+  llmAttempts: number;
+  estimatedTokens: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  error: string | null;
+}
+
+export interface TraceStepAttempt {
+  id: number;
+  runId: string;
+  stepId: string;
+  kind: "code" | "llm";
+  attempt: number;
+  status: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number | null;
+  summary: string | null;
+  artifactPath: string | null;
+  model: string | null;
+  inputChars: number | null;
+  outputChars: number | null;
+  estimatedTokens: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+}
+
+export interface TraceEvent {
+  id: number;
+  runId: string;
+  stepId: string | null;
+  eventType: string;
+  timestamp: string;
+  detail: unknown;
+}
+
+export interface PruneOptions {
+  keepDays?: number;
+  keep?: number;
+  stray?: boolean;
+  dryRun?: boolean;
+  now?: number;
+}
+
+export interface PruneResult {
+  dryRun: boolean;
+  removed: string[];
+  strayRemoved: string[];
+  kept: string[];
+  activeSkipped: string[];
+}
+
+export interface RunTrace {
+  run: TraceRun;
+  steps: TraceStepAttempt[];
+  events: TraceEvent[];
 }
 
 export function defineWorkflow(def: WorkflowDef): WorkflowDef;
@@ -103,7 +229,17 @@ export function loadConfig(configPath?: string): WorkflowConfig;
 export function runDoctor(workflows: Record<string, WorkflowDef>, config?: WorkflowConfig): boolean;
 export function startRun(wf: WorkflowDef, dryRun: boolean, config?: WorkflowConfig): RunManifest;
 export function recordHumanInput(wf: WorkflowDef, runId: string, answer: string, config?: WorkflowConfig): RunManifest;
+export function resolveEscalation(
+  wf: WorkflowDef,
+  step: StepDef | undefined,
+  trigger?: RunTrigger,
+  config?: WorkflowConfig,
+): EscalationTarget | null;
 export function advanceRun(wf: WorkflowDef, runId: string, config?: WorkflowConfig): Promise<RunManifest>;
 export function verifyLlmGate(wf: WorkflowDef, stepId: string, runId: string, config?: WorkflowConfig): Promise<RunManifest>;
 export function listRuns(config?: WorkflowConfig): RunManifest[];
+export function pruneRuns(config?: WorkflowConfig, options?: PruneOptions): PruneResult;
 export function loadWorkflows(dir?: string): Promise<Record<string, WorkflowDef>>;
+export function getTraceStorePath(config?: WorkflowConfig): string | null;
+export function listTraceRuns(config?: WorkflowConfig, options?: { workflow?: string; limit?: number }): TraceRun[];
+export function getRunTrace(config?: WorkflowConfig, runId?: string): RunTrace | null;

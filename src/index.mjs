@@ -7,9 +7,12 @@ export {
   loadManifest,
   saveManifest,
   recordHumanInput,
+  resolveEscalation,
   runDoctor,
   startRun,
   advanceRun,
   verifyLlmGate,
   listRuns,
+  pruneRuns,
 } from "./runner.mjs";
+export { getTraceStorePath, listTraceRuns, getRunTrace } from "./trace.mjs";

@@ -1,8 +1,8 @@
 # Agent Workflow Specification
 
-Define routines in YAML and use your agent to run them. Code handles explicit rules and operations. Prompts handle judgment. A repository can hold multiple workflows.
+Define workflows in YAML and use your agent to run them. Code handles explicit rules and operations. Prompts handle judgment. Triggers decide when a workflow runs (`manual`, `schedule`, or `event`). A repository can hold multiple workflows.
 
-Start with [Draft 0.1](./SPEC.md), the [authoring guide](./AUTHORING.md), and the [morning brief example](./examples/home/README.md).
+Start with [Draft 0.1](./SPEC.md), the [vision](./docs/vision.md), and the [authoring guide](./AUTHORING.md).
 
 ## Optional Node CLI
 
@@ -14,7 +14,7 @@ The included CLI supports the draft format and additional features, including Ty
 npm install github:carlosmartinezt/agent-workflow
 ```
 
-Optional: scaffold the recommended self-contained workflow layout (never overwrites existing files):
+Optional: scaffold the minimal runner files (`AGENTS.md`, `workflows/`, and `.gitignore`, never overwriting existing files):
 
 ```bash
 npx agent-workflow init
@@ -22,65 +22,74 @@ npx agent-workflow init
 
 ## Recommended client structure
 
-Each workflow owns its own folder (`workflows/<name>/workflow.yaml` or `workflow.ts`), with its steps and prompts right next to it. Single-file workflows (`workflows/<name>.yaml` or `.ts`) also work.
+Every automation is a **workflow** in its own folder (`workflows/<name>/workflow.yaml`), with its code steps and prompts right next to it. Single-file workflows (`workflows/<name>.yaml`) also work.
 
 ```text
 my-project/
-├── AGENTS.md                  # 15-line universal agent loop
-├── config.json                # Optional config + allowed/protected git scopes
+├── AGENTS.md                     # Universal agent loop
 └── workflows/
-    ├── routine/
-    │   ├── workflow.yaml      # Steps with `run:` are code; steps with `prompt:` are LLM
-    │   ├── steps/
-    │   │   └── prepare.ts
-    │   └── prompts/
-    │       └── analyze.md
-    └── factory/
-        ├── workflow.yaml
-        └── prompts/
-            ├── triage.md
-            └── implement.md
+    └── <workflow-name>/
+        ├── workflow.yaml         # Triggers, escalation routing, and steps
+        ├── steps.mjs             # Deterministic code steps and custom gates
+        └── decide.md             # Judgment prompt for an LLM step
 ```
 
 ### YAML workflow format
 
-`workflow.yaml` lets you declare steps and deterministic gates without TypeScript boilerplate:
+`workflow.yaml` declares how a workflow starts (`triggers`), where escalations go (`escalation`), and the ordered `steps` with deterministic gates:
 
 ```yaml
-name: morning-brief
-description: Daily morning brief
+name: my-workflow
+description: Example workflow triggered on a schedule or an external event
+triggers:
+  - type: manual
+  - type: schedule
+    cron: "30 7 * * *"
+    timezone: America/New_York
+  - type: event
+    source: email
+escalation:
+  manual:
+    channel: chat
+  scheduled:
+    channel: email
+    to: [OWNER_EMAIL]
+  event:
+    channel: email
+    to: [OWNER_EMAIL]
 steps:
   - id: prepare
-    run: ./steps/prepare.ts#prepare
+    run: ./steps.mjs#prepare
+    input: event.json
     output: context.json
-    required: [date, sources]
-  - id: collect
-    prompt: ./prompts/collect.md
+    required: [items]
+  - id: decide
+    prompt: ./decide.md
     input: context.json
-    output: raw-brief.json
-    required: [calendar, gmail, sourceStatus]
+    output: result.json
+    required: [summary, items]
     gates:
-      - arrays: [calendar, gmail]
-      - mapValuesIn:
-          field: sourceStatus
-          keysFrom: context.json#sources
-          allowed: [ok, empty, error]
+      - nonEmpty: [summary]
+      - arrays: [items]
 ```
 
-Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fileExists`, `mapValuesIn`, `gitScope`, and `command`. Custom TypeScript gates remain supported via `gate: ./steps/file.ts#fn`.
+Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fileExists`, `mapValuesIn`, `gitScope`, and `command`. Custom code gates are supported via `gate: ./steps.mjs#fn`.
 
 ## CLI commands
 
 | Command | What it does |
 |---|---|
-| `npx agent-workflow init [dir]` | Copies the optional starter template (routine + factory examples). |
+| `npx agent-workflow init [dir]` | Scaffolds minimal `AGENTS.md`, empty `workflows/`, and `.gitignore` (never overwrites existing files). |
 | `npx agent-workflow doctor` | Fast preflight check (Node >=22.18, config, git, prompt files) before spending tokens. |
 | `npx agent-workflow list` | Prints loaded workflows and their step chains (`code` vs `llm`). |
-| `npx agent-workflow start [name] [--dry]` | Creates `runs/<runId>/manifest.json` and runs deterministic steps until the first LLM step or completion. |
-| `npx agent-workflow gate <stepId> <runId>` | Verifies an LLM step's output artifact and custom gates deterministically, then advances the run. |
+| `npx agent-workflow start [name] [--dry] [--trigger <manual\|scheduled\|event>] [--input <file>]` | Creates `runs/<runId>/manifest.json` (seeding an optional event payload JSON) and advances until the first LLM step or completion. |
+| `npx agent-workflow gate <stepId> <runId> [--model <name>] [--input-tokens <n>] [--output-tokens <n>] [--cost-usd <n>]` | Verifies an LLM step's output artifact and custom gates deterministically, records usage/estimates, and advances the run. |
 | `npx agent-workflow answer <runId> <answerFile>` | Records a human response from a UTF-8 text file. |
 | `npx agent-workflow next <runId>` | Resumes an interrupted run or one with a recorded answer. |
 | `npx agent-workflow status [runId]` | Inspects run manifests on disk. |
+| `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `runs/traces.sqlite`. |
+| `npx agent-workflow trace <runId> [--json]` | Prints step attempts, durations, retries, and lifecycle events for a run. |
+| `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `runs/traces.sqlite`. |
 
 ## Human input and retries
 
@@ -88,7 +97,15 @@ A code step can return `status: "needs_input"` with a question in `nextAction`. 
 
 The run manifest stores the question and answer. The paused step runs again with the response in `ctx.humanInput` for code or `humanInput` in the CLI handoff for the model. The step still decides how to proceed and must pass its regular checks. Keep run storage private when responses or artifacts contain personal data.
 
+Workflows and `config.json` can declare an `escalation` target per trigger mode (`manual`, `scheduled`, `event`) so interactive runs can escalate inline in chat while scheduled or event-driven runs route to an asynchronous channel such as email or Slack. Pass `--trigger scheduled` or `--trigger event --input event.json` (or set `AGENT_WORKFLOW_TRIGGER`); `ctx.trigger` and `ctx.escalation` are exposed to steps and included in `NEEDS_INPUT` handoffs.
+
 An interrupted code step can run again. For actions like sending an email, use a stable operation key with a service that supports idempotency. For a daily email, use the edition date so the key stays the same even if a fresh run is started. For ambiguous delivery failures without provider idempotency, reconcile the delivery before retrying. Code handlers must honor `ctx.dryRun` before making external changes.
+
+## Run traces
+
+Every run stores bulky step artifacts in `runs/<runId>/` and records structured execution history (runs, step attempts, durations, retries, gate failures, escalations, errors, LLM attempt counts, estimated tokens from prompt/input/output size, and optional exact token/cost usage) in a local SQLite database at `runs/traces.sqlite` using Node 22's built-in `node:sqlite`.
+
+Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`). Hosts or wrappers can optionally pass `--model`, `--input-tokens`, `--output-tokens`, and `--cost-usd` to `gate` (or set `AGENT_WORKFLOW_RUNNER`, `AGENT_WORKFLOW_MODEL`, `AGENT_WORKFLOW_INPUT_TOKENS`, `AGENT_WORKFLOW_OUTPUT_TOKENS`, `AGENT_WORKFLOW_COST_USD`) when exact telemetry is available. Run `npx agent-workflow prune --keep-days 30` (or `--keep <n>` / `--stray`) to clean up old artifact folders without removing trace history from `runs/traces.sqlite`.
 
 ## Built-in deterministic gates
 

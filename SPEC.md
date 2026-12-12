@@ -23,14 +23,103 @@ The author documents the expected content where it is produced and consumed.
 ## Running a workflow
 
 The host executes code using the language and calling convention documented
-by the workflow. For a prompt step it supplies the declared input, follows
-the instructions, and stores the result as the declared output. If a
+by the workflow. Each run should start with fresh context rather than relying
+on prior chat history, gathering the inputs it needs through its declared
+steps and artifacts. For a prompt step the host supplies the declared input,
+follows the instructions, and stores the result as the declared output. If a
 required file, tool, or connection is unavailable, report the affected step
 and missing requirement before executing steps that depend on it.
+
+### Triggers
+
+Every automation is a **workflow**; how it starts is its **trigger**. A
+workflow may declare `triggers` (or accept any trigger supported by its host),
+and every **run** records its active trigger mode so steps and hosts know
+whether a human is actively present:
+
+- `manual`: Started interactively by a human (for example in a chat session or
+  terminal).
+- `schedule` (run trigger `scheduled`): Started automatically by a host
+  scheduler on a clock or cron schedule, with no human assumed to be watching.
+- `event`: Started automatically by a host hook or listener in response to an
+  external event (such as an incoming email, webhook, or message), with no
+  human assumed to be watching.
+
+The host owns schedulers and event listeners. When an `event` trigger fires,
+the host passes the event payload into the new run as an initial input artifact
+(such as `event.json`) so the first step can read it like any other artifact.
 
 Hosts and workflows choose their own schedules, connectors, storage,
 approval mechanisms, and delivery behavior. Additional fields may describe
 these features. Authors should document any extension required for execution.
+
+## Escalations
+
+A step may pause a run to request human judgment, approval, or missing input
+rather than guessing. When a step escalates (for example by returning
+`needs_input`), the host stops before executing dependent steps.
+
+Escalations are channel-agnostic—a host may deliver them through email, chat,
+an issue tracker, a web UI, or an interactive CLI—but the escalation target
+must be explicit and agreed upon:
+
+- **Configured channel by trigger mode:** A workflow that can escalate (or its
+  host configuration) should declare the escalation `channel` and recipient or
+  routing target, and may specify different targets for `manual` runs versus
+  `scheduled` or `event` runs. A `manual` run may escalate inline in the active
+  chat or CLI session; a `scheduled` or `event` run must route to an
+  asynchronous channel (such as email, chat, or an issue tracker) where the
+  intended human will actually be notified. If no escalation channel is
+  configured for the active trigger mode, the host must confirm where
+  escalations should go (or fail preflight) rather than silently leaving a
+  local file on disk.
+- **Routing:** In single-player workflows, escalations route to the workflow
+  owner. In multiplayer workflows, a step or host may route an escalation to
+  any designated human (by person, role, or step ownership).
+- **Reviewable delivery:** The escalation must deliver the question, context,
+  and any review artifact (such as a rendered preview) in a form the recipient
+  can actually inspect on that channel, along with how to respond.
+- **Delivery and resolution:** Raising an escalation (`step.needs_input`) is
+  distinct from delivering it to the agreed channel (`escalation.sent` with
+  channel, recipient, and delivery reference). Once the human responds
+  (`human.input`, including who decided when applicable), the run resumes from
+  the paused step with the decision attached.
+
+## Run traces and artifacts
+
+Runners separate bulky step **artifacts** from structured **traces**:
+
+- **Artifacts** (such as collected inputs, drafts, or delivery payloads) live
+  per run under `runs/<runId>/` alongside the run's `manifest.json`.
+- **Traces** record queryable execution history across runs in a database.
+  The default local store is a SQLite database at `runs/traces.sqlite`
+  (gitignored with `runs/`). Hosts running across multiple machines or cloud
+  runners may configure a remote database (such as hosted SQLite or Postgres)
+  using the same relational model.
+- **Runner ownership:** `runs/` is owned by the runner. Agents must not create
+  ad-hoc directories inside `runs/`. Throwaway development previews or scratch
+  experiments belong in temporary storage outside `runs/`, and verified
+  workflow executions must go through the runner so every run has a manifest
+  and trace.
+
+A trace store records three entities:
+
+1. **Runs (`runs`):** `run_id`, `workflow`, `status`, `dry_run`, `trigger`
+   (`manual`, `scheduled`, or `event`), optional `runner` and `git_sha`,
+   `started_at`, `updated_at`, `ended_at`, `duration_ms`, and `error`.
+2. **Step attempts (`step_attempts`):** one row per execution attempt of a step
+   (`run_id`, `step_id`, `kind`, `attempt`, `status`, `started_at`, `ended_at`,
+   `duration_ms`, `summary`, `artifact_path`, plus optional usage/cost fields:
+   `model`, `input_chars`, `output_chars`, `estimated_tokens`, `input_tokens`,
+   `output_tokens`, `cost_usd`), preserving retries instead of overwriting
+   prior attempts.
+3. **Events (`events`):** an append-only timeline (`run_id`, `step_id`,
+   `event_type`, `timestamp`, `detail_json`) capturing lifecycle transitions,
+   `gate.failed` and `gate.passed` checks, escalations (`step.needs_input`
+   and `escalation.sent`), and recorded human responses (`human.input`).
+
+Keep trace databases and run artifact folders private whenever steps process
+personal or confidential data.
 
 ## Relationship to Open Factory
 

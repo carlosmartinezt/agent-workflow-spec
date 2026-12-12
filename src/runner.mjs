@@ -1,13 +1,21 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { checkCommand, checkJsonFields, combineGates, evaluateDeclarativeGates } from "./gate.mjs";
+import {
+  detectGitSha,
+  traceEvent,
+  traceRunStarted,
+  traceRunUpdated,
+  traceStepFinish,
+  traceStepStart,
+} from "./trace.mjs";
 import { parseYaml } from "./yaml.mjs";
 
 const DEFAULT_CONFIG = {
   project: "workflow-client",
-  defaultWorkflow: "routine",
+  defaultWorkflow: undefined,
   workflowsDir: "workflows",
   runsDir: "runs",
   scope: { allowed: [], protected: [] },
@@ -15,6 +23,29 @@ const DEFAULT_CONFIG = {
 
 const WORKFLOW_EXT = /\.(ts|mts|mjs|js)$/;
 const YAML_EXT = /\.(yaml|yml)$/;
+const VALID_TRIGGERS = new Set(["manual", "scheduled", "event"]);
+
+function normalizeTrigger(raw) {
+  if (raw == null || raw === "") return "manual";
+  const value = String(raw).trim().toLowerCase();
+  if (!VALID_TRIGGERS.has(value)) {
+    throw new Error(`Invalid trigger "${raw}". Expected one of: manual, scheduled, event.`);
+  }
+  return value;
+}
+
+/** Resolve the escalation target for a step and trigger mode (step > workflow > config). */
+export function resolveEscalation(wf, step, trigger = "manual", config = {}) {
+  const cfg = step?.escalation ?? wf?.escalation ?? config?.escalation;
+  if (!cfg) return null;
+  if (typeof cfg === "string") return { channel: cfg };
+  const byTrigger = cfg[trigger] ?? cfg.default;
+  if (byTrigger) {
+    return typeof byTrigger === "string" ? { channel: byTrigger } : byTrigger;
+  }
+  if (cfg.channel) return cfg;
+  return null;
+}
 
 export function defineWorkflow(def) {
   if (!def?.name || !Array.isArray(def?.steps) || def.steps.length === 0) {
@@ -59,6 +90,7 @@ async function loadYamlWorkflow(filePath, baseDir) {
       outputFile: s.outputFile ?? s.output,
       requiredFields: s.requiredFields ?? s.required,
       gates: Array.isArray(s.gates) ? s.gates : undefined,
+      escalation: s.escalation,
     };
     if (typeof s.run === "string") {
       const { fn, error } = await resolveModuleFunction(s.run, baseDir);
@@ -77,6 +109,8 @@ async function loadYamlWorkflow(filePath, baseDir) {
     description: raw.description ?? "",
     schedule: raw.schedule,
     timezone: raw.timezone,
+    triggers: Array.isArray(raw.triggers) ? raw.triggers : undefined,
+    escalation: raw.escalation,
     steps,
     _baseDir: baseDir,
     _sourceFile: filePath,
@@ -128,7 +162,7 @@ export async function loadWorkflows(dir) {
       }
     } else if ((YAML_EXT.test(entry) || WORKFLOW_EXT.test(entry)) && !entry.endsWith(".d.ts")) {
       filePath = full;
-      baseDir = resolve(".");
+      baseDir = target;
     }
 
     if (!filePath) continue;
@@ -150,6 +184,31 @@ export async function loadWorkflows(dir) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function fileCharCount(filePath) {
+  if (!filePath || !existsSync(filePath)) return 0;
+  try {
+    return readFileSync(filePath, "utf8").length;
+  } catch {
+    return 0;
+  }
+}
+
+function parseOptionalNumber(raw) {
+  if (raw == null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function resolveUsage(config = {}) {
+  const usage = config?.usage ?? {};
+  return {
+    model: usage.model ?? config?.model ?? process.env.AGENT_WORKFLOW_MODEL ?? null,
+    inputTokens: parseOptionalNumber(usage.inputTokens ?? process.env.AGENT_WORKFLOW_INPUT_TOKENS),
+    outputTokens: parseOptionalNumber(usage.outputTokens ?? process.env.AGENT_WORKFLOW_OUTPUT_TOKENS),
+    costUsd: parseOptionalNumber(usage.costUsd ?? process.env.AGENT_WORKFLOW_COST_USD),
+  };
 }
 
 function makeRunId(workflowName) {
@@ -187,25 +246,36 @@ export function recordHumanInput(wf, runId, answer, config = loadConfig()) {
     throw new Error(`Run "${runId}" is not waiting for human input in workflow "${wf.name}".`);
   }
   if (!answer.trim()) throw new Error("Human input cannot be empty.");
-  (manifest.humanInputs ??= []).push({
+  const entry = {
     step: step.id,
     question: pause.nextAction ?? pause.summary,
     answer,
     timestamp: nowIso(),
-  });
+  };
+  (manifest.humanInputs ??= []).push(entry);
   manifest.status = "running";
   saveManifest(config, manifest);
+  traceEvent(config, manifest, {
+    stepId: step.id,
+    eventType: "human.input",
+    timestamp: entry.timestamp,
+    detail: { question: entry.question, answer: entry.answer },
+  });
+  traceRunUpdated(config, manifest);
   return manifest;
 }
 
-function makeContext(config, manifest, stepId) {
+function makeContext(config, manifest, wf, step) {
   const runDir = resolve(config.runsDir ?? "runs", manifest.runId);
+  const trigger = manifest.trigger ?? "manual";
   return {
     runId: manifest.runId,
     runDir,
     config,
     dryRun: manifest.dryRun,
-    humanInput: manifest.humanInputs?.findLast((input) => input.step === stepId),
+    trigger,
+    escalation: resolveEscalation(wf, step, trigger, config),
+    humanInput: manifest.humanInputs?.findLast((input) => input.step === step.id),
     readArtifact: (fileName) => JSON.parse(readFileSync(join(runDir, fileName), "utf8")),
     writeArtifact: (fileName, data) => {
       const p = join(runDir, fileName);
@@ -232,6 +302,23 @@ export function runDoctor(workflows, config = loadConfig()) {
   }
 
   checks.push(checkCommand("git_available", "git", ["--version"]));
+
+  const runsDirPath = resolve(config.runsDir ?? "runs");
+  if (existsSync(runsDirPath)) {
+    const strayDirs = readdirSync(runsDirPath)
+      .filter((entry) => {
+        const full = join(runsDirPath, entry);
+        return statSync(full).isDirectory() && !existsSync(join(full, "manifest.json"));
+      })
+      .sort();
+    checks.push({
+      name: "runs_hygiene",
+      passed: strayDirs.length === 0,
+      detail: strayDirs.length === 0
+        ? "runs directory contains only runner-managed runs"
+        : `Found ad-hoc directory(ies) in ${config.runsDir ?? "runs"} without manifest.json: ${strayDirs.join(", ")}`,
+    });
+  }
 
   const wfList = Object.values(workflows);
   checks.push({
@@ -281,18 +368,45 @@ export function runDoctor(workflows, config = loadConfig()) {
 /** Create a new run folder + manifest and return the manifest. */
 export function startRun(wf, dryRun, config = loadConfig()) {
   const runId = makeRunId(wf.name);
+  const startedAt = nowIso();
+  const trigger = normalizeTrigger(config?.trigger ?? process.env.AGENT_WORKFLOW_TRIGGER);
+  const runner = config?.runner ?? process.env.AGENT_WORKFLOW_RUNNER ?? undefined;
+  const gitSha = detectGitSha() ?? undefined;
+
+  let inputArtifact;
+  if (config?.inputPath) {
+    const sourcePath = resolve(config.inputPath);
+    if (!existsSync(sourcePath)) {
+      throw new Error(`Input file not found: ${sourcePath}`);
+    }
+    const parsed = JSON.parse(readFileSync(sourcePath, "utf8"));
+    const targetName = wf.steps[0]?.inputFile ?? "event.json";
+    if (/[\\/]/.test(targetName) || targetName === "." || targetName === "..") {
+      throw new Error(`Invalid input artifact name: ${targetName}`);
+    }
+    const runDir = resolve(config.runsDir ?? "runs", runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, targetName), JSON.stringify(parsed, null, 2) + "\n");
+    inputArtifact = targetName;
+  }
+
   const manifest = {
     runId,
     workflow: wf.name,
     status: "running",
     dryRun,
-    startedAt: nowIso(),
-    updatedAt: nowIso(),
+    trigger,
+    ...(inputArtifact ? { inputArtifact } : {}),
+    ...(runner ? { runner } : {}),
+    ...(gitSha ? { gitSha } : {}),
+    startedAt,
+    updatedAt: startedAt,
     currentStepIndex: 0,
     completedSteps: [],
     envelopes: {},
   };
   saveManifest(config, manifest);
+  traceRunStarted(config, manifest, inputArtifact ? { inputArtifact } : {});
   return manifest;
 }
 
@@ -319,12 +433,28 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
 
   while (manifest.currentStepIndex < wf.steps.length) {
     const step = wf.steps[manifest.currentStepIndex];
-    const ctx = makeContext(config, manifest, step.id);
+    const ctx = makeContext(config, manifest, wf, step);
 
     if (stepKind(step) === "llm") {
       const promptPath = resolvePromptPath(wf, step);
+      const inputPath = step.inputFile ? join(ctx.runDir, step.inputFile) : null;
+      const outputPath = step.outputFile ? join(ctx.runDir, step.outputFile) : null;
+      const inputChars = fileCharCount(promptPath) + fileCharCount(inputPath);
+      const { model } = resolveUsage(config);
+      const startedAt = nowIso();
       manifest.status = "waiting_for_llm";
       saveManifest(config, manifest);
+      traceStepStart(config, manifest, {
+        stepId: step.id,
+        kind: "llm",
+        status: "waiting_for_llm",
+        startedAt,
+        artifactPath: outputPath,
+        inputChars,
+        model,
+        detail: { promptFile: promptPath ? relative(resolve("."), promptPath) : null, inputChars },
+      });
+      traceRunUpdated(config, manifest);
       console.log(
         JSON.stringify(
           {
@@ -334,8 +464,8 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
             step: step.id,
             description: step.description,
             promptFile: promptPath ? relative(resolve("."), promptPath) : null,
-            inputPath: step.inputFile ? join(ctx.runDir, step.inputFile) : null,
-            outputPath: step.outputFile ? join(ctx.runDir, step.outputFile) : null,
+            inputPath,
+            outputPath,
             humanInput: ctx.humanInput,
             requiredFields: step.requiredFields ?? [],
             nextCommand: `npx agent-workflow gate ${step.id} ${manifest.runId}`,
@@ -347,19 +477,83 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
       return manifest;
     }
 
-    const result = await step.run(ctx);
+    const stepStartedAt = nowIso();
+    const outputPath = step.outputFile ? join(ctx.runDir, step.outputFile) : null;
+    const started = traceStepStart(config, manifest, {
+      stepId: step.id,
+      kind: "code",
+      status: "running",
+      startedAt: stepStartedAt,
+      artifactPath: outputPath,
+    });
+
+    let result;
+    try {
+      result = await step.run(ctx);
+    } catch (error) {
+      const endedAt = nowIso();
+      const message = error instanceof Error ? error.message : String(error);
+      manifest.status = "failed";
+      saveManifest(config, manifest);
+      traceStepFinish(config, manifest, {
+        stepId: step.id,
+        attemptId: started?.attemptId,
+        kind: "code",
+        status: "fail",
+        endedAt,
+        summary: message,
+        artifactPath: outputPath,
+      });
+      traceEvent(config, manifest, {
+        stepId: step.id,
+        eventType: "step.failed",
+        timestamp: endedAt,
+        detail: { error: message },
+      });
+      traceEvent(config, manifest, {
+        eventType: "run.failed",
+        timestamp: endedAt,
+        detail: { step: step.id, error: message },
+      });
+      traceRunUpdated(config, manifest, { endedAt, error: message });
+      throw error;
+    }
+
     const envelope = { ...result, step: step.id, timestamp: nowIso() };
 
     if (envelope.status === "needs_input") {
       manifest.status = "needs_input";
       manifest.envelopes[step.id] = envelope;
       saveManifest(config, manifest);
+      traceStepFinish(config, manifest, {
+        stepId: step.id,
+        attemptId: started?.attemptId,
+        kind: "code",
+        status: "needs_input",
+        endedAt: envelope.timestamp,
+        summary: envelope.summary,
+        artifactPath: outputPath,
+      });
+      traceEvent(config, manifest, {
+        stepId: step.id,
+        eventType: "step.needs_input",
+        timestamp: envelope.timestamp,
+        detail: {
+          summary: envelope.summary,
+          question: envelope.nextAction ?? envelope.summary,
+          trigger: ctx.trigger,
+          escalation: ctx.escalation,
+        },
+      });
+      traceRunUpdated(config, manifest);
       console.log(
         JSON.stringify(
           {
             action: "NEEDS_INPUT",
             runId: manifest.runId,
             step: step.id,
+            trigger: ctx.trigger,
+            escalation: ctx.escalation,
             summary: envelope.summary,
             nextAction: envelope.nextAction ?? "Wait for human input, then record it with `npx agent-workflow answer <runId> <answerFile>` and resume with `next`.",
           },
@@ -378,6 +572,35 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
       manifest.status = "failed";
       manifest.envelopes[step.id] = envelope;
       saveManifest(config, manifest);
+      if (!gate.passed) {
+        traceEvent(config, manifest, {
+          stepId: step.id,
+          eventType: "gate.failed",
+          timestamp: envelope.timestamp,
+          detail: { checks },
+        });
+      }
+      traceStepFinish(config, manifest, {
+        stepId: step.id,
+        attemptId: started?.attemptId,
+        kind: "code",
+        status: "fail",
+        endedAt: envelope.timestamp,
+        summary: envelope.summary,
+        artifactPath: outputPath,
+      });
+      traceEvent(config, manifest, {
+        stepId: step.id,
+        eventType: "step.failed",
+        timestamp: envelope.timestamp,
+        detail: { summary: envelope.summary, checks },
+      });
+      traceEvent(config, manifest, {
+        eventType: "run.failed",
+        timestamp: envelope.timestamp,
+        detail: { step: step.id, summary: envelope.summary },
+      });
+      traceRunUpdated(config, manifest, { endedAt: envelope.timestamp, error: envelope.summary });
       console.error(JSON.stringify({ action: "STEP_FAILED", runId: manifest.runId, step: step.id, envelope }, null, 2));
       process.exitCode = 1;
       return manifest;
@@ -388,11 +611,42 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
     manifest.completedSteps.push(step.id);
     manifest.currentStepIndex += 1;
     saveManifest(config, manifest);
+    if (checks.length > 0) {
+      traceEvent(config, manifest, {
+        stepId: step.id,
+        eventType: "gate.passed",
+        timestamp: envelope.timestamp,
+        detail: { checks },
+      });
+    }
+    const finished = traceStepFinish(config, manifest, {
+      stepId: step.id,
+      attemptId: started?.attemptId,
+      kind: "code",
+      status: "pass",
+      endedAt: envelope.timestamp,
+      summary: envelope.summary,
+      artifactPath: outputPath,
+    });
+    traceEvent(config, manifest, {
+      stepId: step.id,
+      eventType: "step.completed",
+      timestamp: envelope.timestamp,
+      detail: { status: "pass", summary: envelope.summary, durationMs: finished?.durationMs ?? null },
+    });
+    traceRunUpdated(config, manifest);
     console.log(`PASS  [${step.id}] ${envelope.summary}`);
   }
 
+  const endedAt = nowIso();
   manifest.status = "done";
   saveManifest(config, manifest);
+  traceRunUpdated(config, manifest, { endedAt, error: null });
+  traceEvent(config, manifest, {
+    eventType: "run.done",
+    timestamp: endedAt,
+    detail: { completedSteps: manifest.completedSteps },
+  });
   console.log(
     JSON.stringify(
       { action: "WORKFLOW_DONE", runId: manifest.runId, workflow: wf.name, completedSteps: manifest.completedSteps },
@@ -415,11 +669,36 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
   if (manifest.status !== "waiting_for_llm" || stepKind(step) !== "llm") {
     throw new Error("Run is not waiting for LLM output. Use next to resume after recording human input.");
   }
-  const ctx = makeContext(config, manifest, step.id);
+  const ctx = makeContext(config, manifest, wf, step);
+  const outputPath = step.outputFile ? join(ctx.runDir, step.outputFile) : null;
+  const outputChars = outputPath && existsSync(outputPath) ? fileCharCount(outputPath) : null;
+  const usage = resolveUsage(config);
   const checks = await runStepGate(step, ctx);
   const gate = combineGates(checks);
 
   if (!gate.passed) {
+    const failedAt = nowIso();
+    const failedSummary = checks
+      .filter((c) => !c.passed)
+      .map((c) => `${c.name}: ${c.detail}`)
+      .join("; ");
+    traceStepFinish(config, manifest, {
+      stepId: step.id,
+      kind: "llm",
+      status: "fail",
+      endedAt: failedAt,
+      summary: failedSummary || "Gate failed",
+      artifactPath: outputPath,
+      outputChars,
+      ...usage,
+    });
+    traceEvent(config, manifest, {
+      stepId: step.id,
+      eventType: "gate.failed",
+      timestamp: failedAt,
+      detail: { checks },
+    });
+    traceRunUpdated(config, manifest);
     console.error(JSON.stringify({ action: "GATE_FAILED", runId, step: stepId, checks }, null, 2));
     process.exitCode = 1;
     return manifest;
@@ -439,10 +718,52 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
   };
 
   manifest.envelopes[step.id] = envelope;
+  traceEvent(config, manifest, {
+    stepId: step.id,
+    eventType: "gate.passed",
+    timestamp: envelope.timestamp,
+    detail: { checks },
+  });
+  const finished = traceStepFinish(config, manifest, {
+    stepId: step.id,
+    kind: "llm",
+    status: envelope.status,
+    endedAt: envelope.timestamp,
+    summary: envelope.summary,
+    artifactPath: outputPath,
+    outputChars,
+    ...usage,
+  });
+
   if (needsInput) {
     manifest.status = "needs_input";
     saveManifest(config, manifest);
-    console.log(JSON.stringify({ action: "NEEDS_INPUT", runId, step: step.id, question: envelope.nextAction }, null, 2));
+    traceEvent(config, manifest, {
+      stepId: step.id,
+      eventType: "step.needs_input",
+      timestamp: envelope.timestamp,
+      detail: {
+        summary: envelope.summary,
+        question: envelope.nextAction,
+        trigger: ctx.trigger,
+        escalation: ctx.escalation,
+      },
+    });
+    traceRunUpdated(config, manifest);
+    console.log(
+      JSON.stringify(
+        {
+          action: "NEEDS_INPUT",
+          runId,
+          step: step.id,
+          trigger: ctx.trigger,
+          escalation: ctx.escalation,
+          question: envelope.nextAction,
+        },
+        null,
+        2,
+      ),
+    );
     return manifest;
   }
 
@@ -450,6 +771,13 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
   manifest.currentStepIndex += 1;
   manifest.status = "running";
   saveManifest(config, manifest);
+  traceEvent(config, manifest, {
+    stepId: step.id,
+    eventType: "step.completed",
+    timestamp: envelope.timestamp,
+    detail: { status: "pass", summary: envelope.summary, durationMs: finished?.durationMs ?? null },
+  });
+  traceRunUpdated(config, manifest);
   console.log(`GATE PASS  [${step.id}] ${envelope.summary}`);
 
   return advanceRun(wf, runId, config);
@@ -470,4 +798,86 @@ export function listRuns(config = loadConfig()) {
       }
     })
     .filter(Boolean);
+}
+
+const TERMINAL_STATUSES = new Set(["done", "failed"]);
+
+/**
+ * Remove old completed/failed run artifact folders from runsDir while keeping
+ * active runs and traces.sqlite intact.
+ */
+export function pruneRuns(
+  config = loadConfig(),
+  { keepDays, keep, stray = false, dryRun = false, now = Date.now() } = {},
+) {
+  const dir = resolve(config.runsDir ?? "runs");
+  if (!existsSync(dir)) {
+    return { dryRun: Boolean(dryRun), removed: [], strayRemoved: [], kept: [], activeSkipped: [] };
+  }
+
+  const hasRetention = keepDays != null || keep != null;
+  const effectiveKeepDays = !hasRetention && !stray ? 30 : keepDays;
+  const cutoffMs = effectiveKeepDays != null ? now - effectiveKeepDays * 86_400_000 : null;
+
+  const terminal = [];
+  const activeSkipped = [];
+  const strayDirs = [];
+
+  for (const entry of readdirSync(dir).sort()) {
+    const full = join(dir, entry);
+    if (!statSync(full).isDirectory()) continue;
+    const mPath = join(full, "manifest.json");
+    if (!existsSync(mPath)) {
+      strayDirs.push({ name: entry, path: full });
+      continue;
+    }
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(mPath, "utf8"));
+    } catch {
+      strayDirs.push({ name: entry, path: full });
+      continue;
+    }
+    if (!TERMINAL_STATUSES.has(manifest.status)) {
+      activeSkipped.push(entry);
+      continue;
+    }
+    const ts = Date.parse(manifest.updatedAt ?? manifest.startedAt);
+    const sortMs = Number.isFinite(ts) ? ts : statSync(full).mtimeMs;
+    terminal.push({ name: entry, path: full, sortMs });
+  }
+
+  // Newest first
+  terminal.sort((a, b) => b.sortMs - a.sortMs || b.name.localeCompare(a.name));
+
+  const removed = [];
+  const kept = [];
+
+  terminal.forEach((item, index) => {
+    let shouldKeep = true;
+    if (keep != null && cutoffMs != null) {
+      shouldKeep = index < keep || item.sortMs >= cutoffMs;
+    } else if (keep != null) {
+      shouldKeep = index < keep;
+    } else if (cutoffMs != null) {
+      shouldKeep = item.sortMs >= cutoffMs;
+    }
+
+    if (shouldKeep) {
+      kept.push(item.name);
+    } else {
+      if (!dryRun) rmSync(item.path, { recursive: true, force: true });
+      removed.push(item.name);
+    }
+  });
+
+  const strayRemoved = [];
+  if (stray) {
+    for (const s of strayDirs) {
+      if (!dryRun) rmSync(s.path, { recursive: true, force: true });
+      strayRemoved.push(s.name);
+    }
+  }
+
+  return { dryRun: Boolean(dryRun), removed, strayRemoved, kept, activeSkipped };
 }
