@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import {
+  advanceRun,
+  getRunTrace,
+  getTraceStorePath,
+  listTraceRuns,
+  recordHumanInput,
+  startRun,
+  verifyLlmGate,
+} from "../src/index.mjs";
+
+test("SQLite trace store records runs, step attempts, durations, and gate retries", async (t) => {
+  const runsDir = mkdtempSync(join(tmpdir(), "agent-workflow-trace-"));
+  t.after(() => rmSync(runsDir, { recursive: true, force: true }));
+  const config = { runsDir, runner: "test-runner" };
+
+  const workflow = {
+    name: "brief",
+    steps: [
+      {
+        id: "collect",
+        outputFile: "news.json",
+        requiredFields: ["items"],
+        async run(ctx) {
+          ctx.writeArtifact("news.json", { items: ["story-1"] });
+          return { status: "pass", summary: "Collected 1 story", evidence: [] };
+        },
+      },
+      {
+        id: "write",
+        prompt: "write.md",
+        inputFile: "news.json",
+        outputFile: "brief.json",
+        requiredFields: ["headline", "body"],
+      },
+    ],
+  };
+
+  const manifest = startRun(workflow, true, config);
+  const paused = await advanceRun(workflow, manifest.runId, config);
+  assert.equal(paused.status, "waiting_for_llm");
+
+  const runDir = join(runsDir, manifest.runId);
+
+  // First gate attempt fails (missing body)
+  writeFileSync(join(runDir, "brief.json"), JSON.stringify({ headline: "Hello" }));
+  await verifyLlmGate(workflow, "write", manifest.runId, config);
+  process.exitCode = 0;
+
+  // Second gate attempt succeeds
+  writeFileSync(join(runDir, "brief.json"), JSON.stringify({ headline: "Hello", body: "World" }));
+  const done = await verifyLlmGate(workflow, "write", manifest.runId, config);
+  assert.equal(done.status, "done");
+
+  assert.equal(existsSync(getTraceStorePath(config)), true);
+
+  const runs = listTraceRuns(config, { workflow: "brief" });
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].runId, manifest.runId);
+  assert.equal(runs[0].status, "done");
+  assert.equal(runs[0].dryRun, true);
+  assert.equal(runs[0].runner, "test-runner");
+  assert.ok(typeof runs[0].durationMs === "number" && runs[0].durationMs >= 0);
+
+  const trace = getRunTrace(config, manifest.runId);
+  assert.ok(trace);
+  assert.equal(trace.steps.length, 3);
+  assert.equal(trace.steps[0].stepId, "collect");
+  assert.equal(trace.steps[0].attempt, 1);
+  assert.equal(trace.steps[0].status, "pass");
+
+  assert.equal(trace.steps[1].stepId, "write");
+  assert.equal(trace.steps[1].attempt, 1);
+  assert.equal(trace.steps[1].status, "fail");
+
+  assert.equal(trace.steps[2].stepId, "write");
+  assert.equal(trace.steps[2].attempt, 2);
+  assert.equal(trace.steps[2].status, "pass");
+
+  const eventTypes = trace.events.map((e) => e.eventType);
+  assert.ok(eventTypes.includes("run.started"));
+  assert.ok(eventTypes.includes("gate.failed"));
+  assert.ok(eventTypes.includes("gate.passed"));
+  assert.ok(eventTypes.includes("run.done"));
+});
+
+test("trace records failed code steps and human escalations across attempts", async (t) => {
+  const runsDir = mkdtempSync(join(tmpdir(), "agent-workflow-trace-fail-"));
+  t.after(() => rmSync(runsDir, { recursive: true, force: true }));
+  const config = { runsDir };
+
+  // 1. Failing code step
+  const failWf = {
+    name: "broken",
+    steps: [
+      {
+        id: "fetch",
+        async run() {
+          return { status: "fail", summary: "Upstream timeout", evidence: [] };
+        },
+      },
+    ],
+  };
+  const failManifest = startRun(failWf, false, config);
+  const failed = await advanceRun(failWf, failManifest.runId, config);
+  process.exitCode = 0;
+  assert.equal(failed.status, "failed");
+
+  const failTrace = getRunTrace(config, failManifest.runId);
+  assert.equal(failTrace.run.status, "failed");
+  assert.equal(failTrace.run.error, "Upstream timeout");
+  assert.ok(failTrace.events.some((e) => e.eventType === "run.failed"));
+
+  // 2. Escalation (needs_input) + human answer + resume
+  const escWf = {
+    name: "approval",
+    steps: [
+      {
+        id: "confirm",
+        async run({ humanInput }) {
+          if (humanInput?.answer === "approved") {
+            return { status: "pass", summary: "Approved", evidence: [] };
+          }
+          return { status: "needs_input", summary: "Needs sign-off", nextAction: "Approve send?", evidence: [] };
+        },
+      },
+    ],
+  };
+  const escManifest = startRun(escWf, false, config);
+  await advanceRun(escWf, escManifest.runId, config);
+  recordHumanInput(escWf, escManifest.runId, "approved", config);
+  const resumed = await advanceRun(escWf, escManifest.runId, config);
+  assert.equal(resumed.status, "done");
+
+  const escTrace = getRunTrace(config, escManifest.runId);
+  assert.equal(escTrace.steps.length, 2);
+  assert.equal(escTrace.steps[0].status, "needs_input");
+  assert.equal(escTrace.steps[1].attempt, 2);
+  assert.equal(escTrace.steps[1].status, "pass");
+  assert.ok(escTrace.events.some((e) => e.eventType === "step.needs_input"));
+  assert.ok(escTrace.events.some((e) => e.eventType === "human.input"));
+});
+
+test("CLI runs and trace commands inspect traces.sqlite and traceStore: false disables DB", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-workflow-trace-cli-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "workflows"));
+  writeFileSync(
+    join(cwd, "workflows", "ping.yaml"),
+    ["name: ping", "steps:", "  - id: step1", "    prompt: ./step1.md", "    output: out.json", ""].join("\n"),
+  );
+  writeFileSync(join(cwd, "workflows", "step1.md"), "Write out.json.");
+
+  const cli = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
+  const call = (...args) =>
+    spawnSync(process.execPath, [cli, ...args], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, AGENT_WORKFLOW_RUNNER: "chatgpt" },
+    });
+
+  const start = call("start", "ping", "--dry");
+  assert.equal(start.status, 0, start.stderr);
+  const { runId, outputPath } = JSON.parse(start.stdout.slice(start.stdout.indexOf("{")));
+  writeFileSync(outputPath, JSON.stringify({ status: "pass", summary: "ok" }));
+  assert.equal(call("gate", "step1", runId).status, 0);
+
+  const runsJson = call("runs", "--workflow", "ping", "--json");
+  assert.equal(runsJson.status, 0, runsJson.stderr);
+  const parsedRuns = JSON.parse(runsJson.stdout);
+  assert.equal(parsedRuns.length, 1);
+  assert.equal(parsedRuns[0].runner, "chatgpt");
+  assert.equal(parsedRuns[0].status, "done");
+
+  const traceText = call("trace", runId);
+  assert.equal(traceText.status, 0, traceText.stderr);
+  assert.match(traceText.stdout, /Workflow:\s+ping/);
+  assert.match(traceText.stdout, /\[step1#1\]/);
+  assert.match(traceText.stdout, /run\.done/);
+
+  const traceJson = call("trace", runId, "--json");
+  assert.equal(traceJson.status, 0, traceJson.stderr);
+  assert.equal(JSON.parse(traceJson.stdout).run.runId, runId);
+
+  // Disabled trace store creates no DB file
+  const disabledDir = join(cwd, "disabled-runs");
+  const disabledConfig = { runsDir: disabledDir, traceStore: false };
+  assert.equal(getTraceStorePath(disabledConfig), null);
+  startRun({ name: "noop", steps: [] }, true, disabledConfig);
+  assert.equal(existsSync(join(disabledDir, "traces.sqlite")), false);
+});

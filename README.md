@@ -2,7 +2,7 @@
 
 Define routines in YAML and use your agent to run them. Code handles explicit rules and operations. Prompts handle judgment. A repository can hold multiple workflows.
 
-Start with [Draft 0.1](./SPEC.md), the [authoring guide](./AUTHORING.md), and the [morning brief example](./examples/home/README.md).
+Start with [Draft 0.1](./SPEC.md), the [vision](./docs/vision.md), the [authoring guide](./AUTHORING.md), and the [morning brief example](./examples/home/README.md).
 
 ## Optional Node CLI
 
@@ -81,6 +81,8 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow answer <runId> <answerFile>` | Records a human response from a UTF-8 text file. |
 | `npx agent-workflow next <runId>` | Resumes an interrupted run or one with a recorded answer. |
 | `npx agent-workflow status [runId]` | Inspects run manifests on disk. |
+| `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `runs/traces.sqlite`. |
+| `npx agent-workflow trace <runId> [--json]` | Prints step attempts, durations, retries, and lifecycle events for a run. |
 
 ## Human input and retries
 
@@ -89,6 +91,12 @@ A code step can return `status: "needs_input"` with a question in `nextAction`. 
 The run manifest stores the question and answer. The paused step runs again with the response in `ctx.humanInput` for code or `humanInput` in the CLI handoff for the model. The step still decides how to proceed and must pass its regular checks. Keep run storage private when responses or artifacts contain personal data.
 
 An interrupted code step can run again. For actions like sending an email, use a stable operation key with a service that supports idempotency. For a daily email, use the edition date so the key stays the same even if a fresh run is started. For ambiguous delivery failures without provider idempotency, reconcile the delivery before retrying. Code handlers must honor `ctx.dryRun` before making external changes.
+
+## Run traces
+
+Every run stores bulky step artifacts in `runs/<runId>/` and records structured execution history (runs, step attempts, durations, retries, gate failures, escalations, and errors) in a local SQLite database at `runs/traces.sqlite` using Node 22's built-in `node:sqlite`.
+
+Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`), and optionally set `AGENT_WORKFLOW_RUNNER` (for example `chatgpt` or `ci`) to record which runner executed each run.
 
 ## Built-in deterministic gates
 

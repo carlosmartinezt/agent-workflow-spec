@@ -1,0 +1,83 @@
+# Human-in-Command: Vision
+
+## Core Thesis
+
+**Tasks are the unit for agents. Decisions and goals are the unit for humans.**
+
+In knowledge work, a task is activity, not outcome. Counting tasks completed does not measure real impact. When AI agents make execution cheap, human work narrows down to three things that cannot be outsourced:
+
+1. **Judgment:** Deciding what matters when values or tradeoffs collide.
+2. **Accountability:** Owning the consequences of risk, spend, and commitments.
+3. **Alignment:** Building trust with teammates, collaborators, and the people you serve.
+
+### Where the Line Sits
+
+- **Agents decide** when the goal is clear and measurable, the mistake is cheap or easy to undo, and the choice is about *how* to execute.
+- **Humans decide** when values conflict, someone must own the outcome, or taste and direction are at stake.
+
+Over time, that line moves as trust grows. The goal of `agent-workflow-spec` is to give anyone using AI agents an open, portable way to run workflows and move that line safely.
+
+---
+
+## Single-Player and Multiplayer
+
+Workflows built on this spec support two operating modes:
+
+1. **Single-player:** Background automations for one person that handle recurring work, respect explicit boundaries, and only interrupt when a real human decision is needed.
+2. **Multiplayer:** Shared workflows for teams or groups where multiple people participate, trigger runs, contribute context, and own different approvals or decisions.
+
+The same workflow format should scale cleanly from a solo setup to a shared multi-person workflow without rewriting how steps, gates, or traces work.
+
+---
+
+## Escalations
+
+Escalations are a first-class concept in the workflow specification. When an agent hits ambiguity, risk, or a required approval, it pauses cleanly instead of guessing.
+
+- **Channel-agnostic:** An escalation is not tied to any single app. Depending on the host and user preference, it can be delivered over email, chat, an issue tracker, a dedicated inbox, or a CLI prompt.
+- **Flexible routing:** In single-player mode, escalations go to the workflow owner. In multiplayer mode, an escalation can route to any designated human—by person, role, or step ownership—so the right decision-maker answers without creating a bottleneck.
+- **Resumable and auditable:** Once a human responds, the decision is recorded and the workflow resumes from the paused step rather than starting over.
+
+Every escalation should read like a **30-second decision brief**:
+- **What changed:** One or two lines of context.
+- **Options:** 2 to 3 concrete choices.
+- **Recommendation:** What the agent suggests and why.
+- **Proof:** Direct links to the underlying sources, records, or artifacts.
+
+---
+
+## The Trust Dial
+
+Autonomy grows in stages rather than all at once:
+
+1. **Ask first:** The workflow pauses at a deterministic escalation gate (`needs_input`) until a human explicitly approves or answers.
+2. **Act and report:** After the same class of low-risk decision is repeatedly approved, the agent handles it and reports a concise summary.
+3. **Fully autonomous:** The agent runs silently, records its trace, and only escalates exceptions.
+
+---
+
+## Traces and Observability
+
+You cannot safely turn up the trust dial if runs disappear into chat history. Every run should record structured trace data—status, step timings, durations, retries, gate failures, escalations, and outcomes—in a queryable database, separate from bulky step artifacts.
+
+Whether a workflow is triggered locally, on a schedule, or by a hosted agent with managed connectors, traces give humans a reliable place to audit what happened and spot regressions.
+
+---
+
+## Roadmap
+
+### Phase 1: Prove the Single-Player Loop
+- Run recurring single-player workflows with deterministic code gates, structured traces, and a clean escalation path (email, chat, or CLI) using the 30-second brief.
+- Exercise the trust dial on one high-frequency loop before expanding to more workflows.
+
+### Phase 2: Expand to Multiplayer and Higher Autonomy
+- Route escalations to different humans in shared workflows and record who decided what and why.
+- Let teammates contribute context, review outputs, and approve high-impact actions with minimal friction.
+- Graduate repeated low-risk decisions from "ask first" to "act and report."
+
+### Phase 3: Measure Outcomes and Standardize
+- Track what actually matters instead of raw task counts:
+  - Share of routine work handled autonomously vs. escalated.
+  - Time spent gathering context before making a decision.
+  - Gate pass rates, retry rates, and real outcomes delivered.
+- Keep the specification open and runner-agnostic so workflows remain portable across any agent host, model, and connector ecosystem.

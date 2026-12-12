@@ -13,3 +13,4 @@ export {
   verifyLlmGate,
   listRuns,
 } from "./runner.mjs";
+export { getTraceStorePath, listTraceRuns, getRunTrace } from "./trace.mjs";

@@ -21,11 +21,18 @@ export interface GateResult {
   checks: GateCheck[];
 }
 
+export interface TraceStoreConfig {
+  type?: "sqlite" | "none";
+  path?: string;
+}
+
 export interface WorkflowConfig {
   project: string;
   defaultWorkflow?: string;
   workflowsDir?: string;
   runsDir?: string;
+  runner?: string;
+  traceStore?: TraceStoreConfig | string | false;
   scope?: {
     allowed?: string[];
     protected?: string[];
@@ -84,12 +91,57 @@ export interface RunManifest {
   workflow: string;
   status: "running" | "waiting_for_llm" | "needs_input" | "done" | "failed";
   dryRun: boolean;
+  runner?: string;
+  gitSha?: string;
   startedAt: string;
   updatedAt: string;
   currentStepIndex: number;
   completedSteps: string[];
   humanInputs?: HumanInput[];
   envelopes: Record<string, Envelope>;
+}
+
+export interface TraceRun {
+  runId: string;
+  workflow: string;
+  status: string;
+  dryRun: boolean;
+  runner: string | null;
+  gitSha: string | null;
+  startedAt: string;
+  updatedAt: string;
+  endedAt: string | null;
+  durationMs: number | null;
+  error: string | null;
+}
+
+export interface TraceStepAttempt {
+  id: number;
+  runId: string;
+  stepId: string;
+  kind: "code" | "llm";
+  attempt: number;
+  status: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number | null;
+  summary: string | null;
+  artifactPath: string | null;
+}
+
+export interface TraceEvent {
+  id: number;
+  runId: string;
+  stepId: string | null;
+  eventType: string;
+  timestamp: string;
+  detail: unknown;
+}
+
+export interface RunTrace {
+  run: TraceRun;
+  steps: TraceStepAttempt[];
+  events: TraceEvent[];
 }
 
 export function defineWorkflow(def: WorkflowDef): WorkflowDef;
@@ -107,3 +159,6 @@ export function advanceRun(wf: WorkflowDef, runId: string, config?: WorkflowConf
 export function verifyLlmGate(wf: WorkflowDef, stepId: string, runId: string, config?: WorkflowConfig): Promise<RunManifest>;
 export function listRuns(config?: WorkflowConfig): RunManifest[];
 export function loadWorkflows(dir?: string): Promise<Record<string, WorkflowDef>>;
+export function getTraceStorePath(config?: WorkflowConfig): string | null;
+export function listTraceRuns(config?: WorkflowConfig, options?: { workflow?: string; limit?: number }): TraceRun[];
+export function getRunTrace(config?: WorkflowConfig, runId?: string): RunTrace | null;

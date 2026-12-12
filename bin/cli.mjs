@@ -14,28 +14,59 @@ import {
   stepKind,
   verifyLlmGate,
 } from "../src/runner.mjs";
+import { getRunTrace, listTraceRuns } from "../src/trace.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_DIR = resolve(__dirname, "..", "template");
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry");
-const dirFlagIdx = args.indexOf("--workflows-dir");
-const workflowsDirOverride = dirFlagIdx >= 0 ? args[dirFlagIdx + 1] : undefined;
-const positional = args.filter((a, i) => !a.startsWith("--") && (dirFlagIdx < 0 || i !== dirFlagIdx + 1));
+const jsonOutput = args.includes("--json");
+
+function flagValue(name) {
+  const idx = args.indexOf(name);
+  return idx >= 0 ? args[idx + 1] : undefined;
+}
+
+const valuedFlags = new Set(["--workflows-dir", "--workflow", "--limit"]);
+const workflowsDirOverride = flagValue("--workflows-dir");
+const workflowFilter = flagValue("--workflow");
+const limitRaw = flagValue("--limit");
+const limitValue = limitRaw ? Math.max(1, Number.parseInt(limitRaw, 10) || 20) : 20;
+
+const positional = [];
+for (let i = 0; i < args.length; i++) {
+  if (valuedFlags.has(args[i])) {
+    i++;
+    continue;
+  }
+  if (args[i].startsWith("--")) continue;
+  positional.push(args[i]);
+}
 
 const [cmd, arg1, arg2] = positional;
 
+function formatDuration(ms) {
+  if (ms == null) return "-";
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const mins = Math.floor(ms / 60_000);
+  const secs = Math.round((ms % 60_000) / 1000);
+  return `${mins}m ${secs}s`;
+}
+
 function usage() {
   console.error(`Usage:
-  agent-workflow init [targetDir]                Copy the optional starter template (never overwrites existing files)
-  agent-workflow doctor [--workflows-dir <dir>]  Run deterministic preflight checks
-  agent-workflow list   [--workflows-dir <dir>]  List available workflows
-  agent-workflow start  [workflow] [--dry]       Start a run and advance until the first LLM step or completion
-  agent-workflow answer <runId> <answerFile>    Record a human response from a UTF-8 text file
-  agent-workflow next   <runId>                  Resume an existing run
-  agent-workflow gate   <stepId> <runId>         Verify an LLM step's output artifact and continue
-  agent-workflow status [runId]                  Show status of one run or list recent runs`);
+  agent-workflow init [targetDir]                  Copy the optional starter template (never overwrites existing files)
+  agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
+  agent-workflow list   [--workflows-dir <dir>]    List available workflows
+  agent-workflow start  [workflow] [--dry]         Start a run and advance until the first LLM step or completion
+  agent-workflow answer <runId> <answerFile>       Record a human response from a UTF-8 text file
+  agent-workflow next   <runId>                    Resume an existing run
+  agent-workflow gate   <stepId> <runId>           Verify an LLM step's output artifact and continue
+  agent-workflow status [runId]                    Show status of one run or list recent runs
+  agent-workflow runs   [--workflow <name>] [--limit <n>] [--json]  List recorded runs from the trace database
+  agent-workflow trace  <runId> [--json]           Show step attempts, durations, and events for a run`);
   process.exit(2);
 }
 
@@ -122,6 +153,57 @@ if (cmd === "status") {
     const runs = listRuns(config);
     for (const r of runs.slice(0, 10)) {
       console.log(`${r.runId}  ${r.status.padEnd(15)}  ${r.workflow}  (${r.completedSteps.length} steps done)`);
+    }
+  }
+  process.exit(0);
+}
+
+if (cmd === "runs") {
+  const runs = listTraceRuns(config, { workflow: workflowFilter, limit: limitValue });
+  if (jsonOutput) {
+    console.log(JSON.stringify(runs, null, 2));
+  } else if (runs.length === 0) {
+    console.log("No traced runs found.");
+  } else {
+    for (const r of runs) {
+      const mode = r.dryRun ? "dry" : "live";
+      const dur = formatDuration(r.durationMs).padStart(7);
+      const err = r.error ? `  err=${r.error}` : "";
+      console.log(`${r.runId}  ${r.status.padEnd(15)}  ${mode.padEnd(4)}  ${dur}  ${r.workflow}${err}`);
+    }
+  }
+  process.exit(0);
+}
+
+if (cmd === "trace") {
+  if (!arg1) usage();
+  const trace = getRunTrace(config, arg1);
+  if (!trace) {
+    console.error(`Trace not found for run "${arg1}".`);
+    process.exit(1);
+  }
+  if (jsonOutput) {
+    console.log(JSON.stringify(trace, null, 2));
+  } else {
+    const { run, steps, events } = trace;
+    console.log(`Run:      ${run.runId}`);
+    console.log(`Workflow: ${run.workflow} (${run.dryRun ? "dry" : "live"})`);
+    console.log(`Status:   ${run.status}  Duration: ${formatDuration(run.durationMs)}`);
+    console.log(`Started:  ${run.startedAt}${run.endedAt ? `  Ended: ${run.endedAt}` : ""}`);
+    if (run.runner || run.gitSha) {
+      console.log(`Meta:     ${[run.runner && `runner=${run.runner}`, run.gitSha && `git=${run.gitSha}`].filter(Boolean).join("  ")}`);
+    }
+    if (run.error) console.log(`Error:    ${run.error}`);
+    console.log("\nSteps:");
+    for (const s of steps) {
+      const dur = formatDuration(s.durationMs).padStart(7);
+      const summary = s.summary ? `  ${s.summary}` : "";
+      console.log(`  [${s.stepId}#${s.attempt}] ${s.kind.padEnd(4)} ${s.status.padEnd(15)} ${dur}${summary}`);
+    }
+    console.log("\nEvents:");
+    for (const e of events) {
+      const step = e.stepId ? `[${e.stepId}] ` : "";
+      console.log(`  ${e.timestamp}  ${e.eventType.padEnd(16)}  ${step}${e.detail ? JSON.stringify(e.detail) : ""}`);
     }
   }
   process.exit(0);
