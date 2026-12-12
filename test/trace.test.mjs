@@ -10,8 +10,10 @@ import {
   getRunTrace,
   getTraceStorePath,
   listTraceRuns,
+  pruneRuns,
   recordHumanInput,
   resolveEscalation,
+  runDoctor,
   startRun,
   verifyLlmGate,
 } from "../src/index.mjs";
@@ -313,4 +315,83 @@ test("event trigger seeds initial --input JSON payload into step 1", (t) => {
   assert.equal(trace.run.trigger, "event");
   assert.equal(trace.run.status, "done");
   assert.equal(trace.events[0].detail.inputArtifact, "event.json");
+});
+
+test("doctor flags ad-hoc directories inside runs/ that lack manifest.json", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "agent-workflow-hygiene-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runsDir = join(root, "runs");
+  const config = { runsDir };
+  const wf = { name: "demo", steps: [{ id: "step1", async run() { return { status: "pass", summary: "ok", evidence: [] }; } }] };
+
+  startRun(wf, true, config);
+  assert.equal(runDoctor({ demo: wf }, config), true);
+
+  mkdirSync(join(runsDir, "email-preview-scratch"), { recursive: true });
+  assert.equal(runDoctor({ demo: wf }, config), false);
+});
+
+test("prune removes old finished run folders and stray dirs while keeping active runs and traces.sqlite", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "agent-workflow-prune-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runsDir = join(root, "runs");
+  const config = { runsDir };
+  const passWf = {
+    name: "demo",
+    steps: [{ id: "s1", async run() { return { status: "pass", summary: "ok", evidence: [] }; } }],
+  };
+  const pauseWf = {
+    name: "paused",
+    steps: [{ id: "s1", async run() { return { status: "needs_input", summary: "wait", nextAction: "Approve?", evidence: [] }; } }],
+  };
+
+  const run1 = startRun(passWf, true, config);
+  await advanceRun(passWf, run1.runId, config);
+  const run2 = startRun(passWf, true, config);
+  await advanceRun(passWf, run2.runId, config);
+  const activeRun = startRun(pauseWf, true, config);
+  await advanceRun(pauseWf, activeRun.runId, config);
+
+  // Backdate run1 manifest so keepDays and ordering are deterministic
+  const run1ManifestPath = join(runsDir, run1.runId, "manifest.json");
+  const run1Manifest = JSON.parse(spawnSync("cat", [run1ManifestPath], { encoding: "utf8" }).stdout);
+  run1Manifest.updatedAt = "2020-01-01T00:00:00.000Z";
+  writeFileSync(run1ManifestPath, JSON.stringify(run1Manifest, null, 2));
+
+  // Add a stray ad-hoc folder
+  mkdirSync(join(runsDir, "stray-preview"), { recursive: true });
+
+  // Dry run reports without deleting
+  const dry = pruneRuns(config, { keep: 1, stray: true, dryRun: true });
+  assert.deepEqual(dry.removed, [run1.runId]);
+  assert.deepEqual(dry.kept, [run2.runId]);
+  assert.deepEqual(dry.strayRemoved, ["stray-preview"]);
+  assert.deepEqual(dry.activeSkipped, [activeRun.runId]);
+  assert.equal(existsSync(join(runsDir, run1.runId)), true);
+  assert.equal(existsSync(join(runsDir, "stray-preview")), true);
+
+  // Live prune via CLI (--stray only removes stray dir first)
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const strayOnly = spawnSync(process.execPath, [cli, "prune", "--stray", "--json"], { cwd: root, encoding: "utf8" });
+  assert.equal(strayOnly.status, 0, strayOnly.stderr);
+  assert.deepEqual(JSON.parse(strayOnly.stdout).strayRemoved, ["stray-preview"]);
+  assert.deepEqual(JSON.parse(strayOnly.stdout).removed, []);
+  assert.equal(existsSync(join(runsDir, "stray-preview")), false);
+  assert.equal(existsSync(join(runsDir, run1.runId)), true);
+
+  // Prune finished runs older than 30 days via CLI
+  const pruned = spawnSync(process.execPath, [cli, "prune", "--keep-days", "30", "--json"], { cwd: root, encoding: "utf8" });
+  assert.equal(pruned.status, 0, pruned.stderr);
+  const res = JSON.parse(pruned.stdout);
+  assert.deepEqual(res.removed, [run1.runId]);
+  assert.deepEqual(res.kept, [run2.runId]);
+  assert.deepEqual(res.activeSkipped, [activeRun.runId]);
+  assert.equal(existsSync(join(runsDir, run1.runId)), false);
+  assert.equal(existsSync(join(runsDir, run2.runId)), true);
+  assert.equal(existsSync(join(runsDir, activeRun.runId)), true);
+
+  // Trace history for pruned run1 is STILL intact in traces.sqlite!
+  const trace = getRunTrace(config, run1.runId);
+  assert.ok(trace);
+  assert.equal(trace.run.status, "done");
 });

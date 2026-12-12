@@ -94,6 +94,11 @@ Runners separate bulky step **artifacts** from structured **traces**:
   (gitignored with `runs/`). Hosts running across multiple machines or cloud
   runners may configure a remote database (such as hosted SQLite or Postgres)
   using the same relational model.
+- **Runner ownership:** `runs/` is owned by the runner. Agents must not create
+  ad-hoc directories inside `runs/`. Throwaway development previews or scratch
+  experiments belong in temporary storage outside `runs/`, and verified
+  workflow executions must go through the runner so every run has a manifest
+  and trace.
 
 A trace store records three entities:
 

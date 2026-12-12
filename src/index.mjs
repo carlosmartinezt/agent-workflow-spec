@@ -13,5 +13,6 @@ export {
   advanceRun,
   verifyLlmGate,
   listRuns,
+  pruneRuns,
 } from "./runner.mjs";
 export { getTraceStorePath, listTraceRuns, getRunTrace } from "./trace.mjs";

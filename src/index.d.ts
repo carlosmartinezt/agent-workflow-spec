@@ -175,6 +175,22 @@ export interface TraceEvent {
   detail: unknown;
 }
 
+export interface PruneOptions {
+  keepDays?: number;
+  keep?: number;
+  stray?: boolean;
+  dryRun?: boolean;
+  now?: number;
+}
+
+export interface PruneResult {
+  dryRun: boolean;
+  removed: string[];
+  strayRemoved: string[];
+  kept: string[];
+  activeSkipped: string[];
+}
+
 export interface RunTrace {
   run: TraceRun;
   steps: TraceStepAttempt[];
@@ -201,6 +217,7 @@ export function resolveEscalation(
 export function advanceRun(wf: WorkflowDef, runId: string, config?: WorkflowConfig): Promise<RunManifest>;
 export function verifyLlmGate(wf: WorkflowDef, stepId: string, runId: string, config?: WorkflowConfig): Promise<RunManifest>;
 export function listRuns(config?: WorkflowConfig): RunManifest[];
+export function pruneRuns(config?: WorkflowConfig, options?: PruneOptions): PruneResult;
 export function loadWorkflows(dir?: string): Promise<Record<string, WorkflowDef>>;
 export function getTraceStorePath(config?: WorkflowConfig): string | null;
 export function listTraceRuns(config?: WorkflowConfig, options?: { workflow?: string; limit?: number }): TraceRun[];

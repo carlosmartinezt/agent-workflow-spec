@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -277,6 +277,23 @@ export function runDoctor(workflows, config = loadConfig()) {
   }
 
   checks.push(checkCommand("git_available", "git", ["--version"]));
+
+  const runsDirPath = resolve(config.runsDir ?? "runs");
+  if (existsSync(runsDirPath)) {
+    const strayDirs = readdirSync(runsDirPath)
+      .filter((entry) => {
+        const full = join(runsDirPath, entry);
+        return statSync(full).isDirectory() && !existsSync(join(full, "manifest.json"));
+      })
+      .sort();
+    checks.push({
+      name: "runs_hygiene",
+      passed: strayDirs.length === 0,
+      detail: strayDirs.length === 0
+        ? "runs directory contains only runner-managed runs"
+        : `Found ad-hoc directory(ies) in ${config.runsDir ?? "runs"} without manifest.json: ${strayDirs.join(", ")}`,
+    });
+  }
 
   const wfList = Object.values(workflows);
   checks.push({
@@ -745,4 +762,86 @@ export function listRuns(config = loadConfig()) {
       }
     })
     .filter(Boolean);
+}
+
+const TERMINAL_STATUSES = new Set(["done", "failed"]);
+
+/**
+ * Remove old completed/failed run artifact folders from runsDir while keeping
+ * active runs and traces.sqlite intact.
+ */
+export function pruneRuns(
+  config = loadConfig(),
+  { keepDays, keep, stray = false, dryRun = false, now = Date.now() } = {},
+) {
+  const dir = resolve(config.runsDir ?? "runs");
+  if (!existsSync(dir)) {
+    return { dryRun: Boolean(dryRun), removed: [], strayRemoved: [], kept: [], activeSkipped: [] };
+  }
+
+  const hasRetention = keepDays != null || keep != null;
+  const effectiveKeepDays = !hasRetention && !stray ? 30 : keepDays;
+  const cutoffMs = effectiveKeepDays != null ? now - effectiveKeepDays * 86_400_000 : null;
+
+  const terminal = [];
+  const activeSkipped = [];
+  const strayDirs = [];
+
+  for (const entry of readdirSync(dir).sort()) {
+    const full = join(dir, entry);
+    if (!statSync(full).isDirectory()) continue;
+    const mPath = join(full, "manifest.json");
+    if (!existsSync(mPath)) {
+      strayDirs.push({ name: entry, path: full });
+      continue;
+    }
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(mPath, "utf8"));
+    } catch {
+      strayDirs.push({ name: entry, path: full });
+      continue;
+    }
+    if (!TERMINAL_STATUSES.has(manifest.status)) {
+      activeSkipped.push(entry);
+      continue;
+    }
+    const ts = Date.parse(manifest.updatedAt ?? manifest.startedAt);
+    const sortMs = Number.isFinite(ts) ? ts : statSync(full).mtimeMs;
+    terminal.push({ name: entry, path: full, sortMs });
+  }
+
+  // Newest first
+  terminal.sort((a, b) => b.sortMs - a.sortMs || b.name.localeCompare(a.name));
+
+  const removed = [];
+  const kept = [];
+
+  terminal.forEach((item, index) => {
+    let shouldKeep = true;
+    if (keep != null && cutoffMs != null) {
+      shouldKeep = index < keep || item.sortMs >= cutoffMs;
+    } else if (keep != null) {
+      shouldKeep = index < keep;
+    } else if (cutoffMs != null) {
+      shouldKeep = item.sortMs >= cutoffMs;
+    }
+
+    if (shouldKeep) {
+      kept.push(item.name);
+    } else {
+      if (!dryRun) rmSync(item.path, { recursive: true, force: true });
+      removed.push(item.name);
+    }
+  });
+
+  const strayRemoved = [];
+  if (stray) {
+    for (const s of strayDirs) {
+      if (!dryRun) rmSync(s.path, { recursive: true, force: true });
+      strayRemoved.push(s.name);
+    }
+  }
+
+  return { dryRun: Boolean(dryRun), removed, strayRemoved, kept, activeSkipped };
 }

@@ -7,6 +7,7 @@ import {
   loadConfig,
   loadManifest,
   loadWorkflows,
+  pruneRuns,
   runDoctor,
   recordHumanInput,
   startRun,
@@ -27,7 +28,8 @@ You are the runtime for this repository. Code owns deterministic steps, gates, a
    - \`NEEDS_INPUT\`: deliver the question and any review artifact through the resolved \`escalation\` channel for this run's \`trigger\` mode (or ask the user where escalations should go if none is configured), then stop. Record their response with \`npx agent-workflow answer <runId> <answerFile>\` and resume with \`npx agent-workflow next <runId>\`.
    - \`GATE_FAILED\`: fix the failing checks and re-run \`gate\`.
    - \`WORKFLOW_DONE\`: summarize the result and finish.
-4. Inspect run history and step timings anytime with \`npx agent-workflow runs\` and \`npx agent-workflow trace <runId>\`.
+4. \`runs/\` is owned by the runner—never create ad-hoc folders inside \`runs/\`. Put throwaway dev previews in \`/tmp\` and verify changes with a real \`npx agent-workflow start <workflow> --dry\` run.
+5. Inspect run history and step timings anytime with \`npx agent-workflow runs\` and \`npx agent-workflow trace <runId>\`.
 `;
 
 const STARTER_GITIGNORE = `node_modules/
@@ -39,19 +41,32 @@ runs/
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry");
 const jsonOutput = args.includes("--json");
+const strayFlag = args.includes("--stray");
 
 function flagValue(name) {
   const idx = args.indexOf(name);
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-const valuedFlags = new Set(["--workflows-dir", "--workflow", "--limit", "--trigger", "--input"]);
+const valuedFlags = new Set(["--workflows-dir", "--workflow", "--limit", "--trigger", "--input", "--keep-days", "--keep"]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
 const triggerOverride = flagValue("--trigger");
 const inputPathOverride = flagValue("--input");
 const limitRaw = flagValue("--limit");
 const limitValue = limitRaw ? Math.max(1, Number.parseInt(limitRaw, 10) || 20) : 20;
+const keepDaysRaw = flagValue("--keep-days");
+const keepRaw = flagValue("--keep");
+
+function parseNonNegNumber(raw, flagName) {
+  if (raw == null) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    console.error(`Invalid ${flagName} value "${raw}". Expected a non-negative number.`);
+    process.exit(2);
+  }
+  return n;
+}
 
 const positional = [];
 for (let i = 0; i < args.length; i++) {
@@ -85,7 +100,8 @@ function usage() {
   agent-workflow gate   <stepId> <runId>           Verify an LLM step's output artifact and continue
   agent-workflow status [runId]                    Show status of one run or list recent runs
   agent-workflow runs   [--workflow <name>] [--limit <n>] [--json]  List recorded runs from the trace database
-  agent-workflow trace  <runId> [--json]           Show step attempts, durations, and events for a run`);
+  agent-workflow trace  <runId> [--json]           Show step attempts, durations, and events for a run
+  agent-workflow prune  [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]  Remove old finished run folders while keeping traces.sqlite`);
   process.exit(2);
 }
 
@@ -233,6 +249,26 @@ if (cmd === "trace") {
     for (const e of events) {
       const step = e.stepId ? `[${e.stepId}] ` : "";
       console.log(`  ${e.timestamp}  ${e.eventType.padEnd(16)}  ${step}${e.detail ? JSON.stringify(e.detail) : ""}`);
+    }
+  }
+  process.exit(0);
+}
+
+if (cmd === "prune") {
+  const keepDays = parseNonNegNumber(keepDaysRaw, "--keep-days");
+  const keep = parseNonNegNumber(keepRaw, "--keep");
+  const result = pruneRuns(config, { keepDays, keep, stray: strayFlag, dryRun });
+  if (jsonOutput) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    const verb = dryRun ? "Would remove" : "Removed";
+    console.log(
+      `${verb} ${result.removed.length} finished run folder(s)` +
+        (strayFlag ? ` and ${result.strayRemoved.length} stray folder(s)` : "") +
+        ` (kept ${result.kept.length}, skipped ${result.activeSkipped.length} active; traces.sqlite untouched).`,
+    );
+    for (const name of [...result.removed, ...result.strayRemoved]) {
+      console.log(`  - ${name}`);
     }
   }
   process.exit(0);

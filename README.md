@@ -89,6 +89,7 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow status [runId]` | Inspects run manifests on disk. |
 | `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `runs/traces.sqlite`. |
 | `npx agent-workflow trace <runId> [--json]` | Prints step attempts, durations, retries, and lifecycle events for a run. |
+| `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `runs/traces.sqlite`. |
 
 ## Human input and retries
 
@@ -104,7 +105,7 @@ An interrupted code step can run again. For actions like sending an email, use a
 
 Every run stores bulky step artifacts in `runs/<runId>/` and records structured execution history (runs, step attempts, durations, retries, gate failures, escalations, and errors) in a local SQLite database at `runs/traces.sqlite` using Node 22's built-in `node:sqlite`.
 
-Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`), and optionally set `AGENT_WORKFLOW_RUNNER` (for example `chatgpt` or `ci`) to record which runner executed each run.
+Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`), and optionally set `AGENT_WORKFLOW_RUNNER` (for example `chatgpt` or `ci`) to record which runner executed each run. Run `npx agent-workflow prune --keep-days 30` (or `--keep <n>` / `--stray`) to clean up old artifact folders without removing trace history from `runs/traces.sqlite`.
 
 ## Built-in deterministic gates
 

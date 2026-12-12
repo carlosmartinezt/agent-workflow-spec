@@ -88,3 +88,15 @@ Whether a workflow is triggered locally, on a schedule, or by a hosted agent wit
   - Time spent gathering context before making a decision.
   - Gate pass rates, retry rates, and real outcomes delivered.
 - Keep the specification open and runner-agnostic so workflows remain portable across any agent host, model, and connector ecosystem.
+
+---
+
+## Current Limitations and Future Directions
+
+Draft 0.1 intentionally optimizes for simplicity and zero external infrastructure. As adoption grows from single-machine loops to multiplayer setups, several known limitations point to future improvements:
+
+- **Local-first trace storage:** Traces currently default to a local SQLite file (`runs/traces.sqlite`) alongside per-run artifact folders. Supporting an optional remote trace store (such as hosted SQLite or Postgres over HTTP using the same `runs`, `step_attempts`, and `events` schema) will unlock multi-machine runs, remote status checks, and shared multiplayer visibility.
+- **Automatic artifact archiving:** Local artifact folders can be cleaned manually with `prune` (preserving trace history in SQLite), while automatic retention policies and optional remote object storage for long-lived artifacts remain future work.
+- **Single-step replay:** Runs currently start from step 1. A first-class step replay capability would let authors iterate on a downstream step against saved artifacts from a previous run without re-fetching inputs or re-running earlier model steps.
+- **Host-managed schedulers, hooks, and missed-run detection:** The runner stays stateless with no built-in daemon, so cron schedules, event listeners, and dead-man's-switch alerts (detecting when a scheduled run fails to fire at all) are owned by the host or external monitors.
+- **Standardized escalation delivery and multiplayer identity:** Workflows can declare trigger-aware escalation channels, while actual delivery and reply collection depend on the host. Future revisions can standardize delivery confirmations (`escalation.sent`), responder attribution in multiplayer workflows, and preflight verification of configured escalation channels.
