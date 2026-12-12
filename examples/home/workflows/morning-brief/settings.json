@@ -1,0 +1,5 @@
+{
+  "destinations": [
+    { "channel": "email", "to": ["carlos@example.org", "jenny@example.org"] }
+  ]
+}

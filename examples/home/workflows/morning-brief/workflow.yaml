@@ -1,0 +1,14 @@
+name: morning-brief
+steps:
+  - id: prepare
+    run: ./steps.mjs#prepare
+    output: news.json
+  - id: select
+    prompt: ./select.md
+    input: news.json
+    output: brief.json
+    required: [headline, url]
+  - id: preview
+    run: ./steps.mjs#preview
+    input: brief.json
+    output: preview.json

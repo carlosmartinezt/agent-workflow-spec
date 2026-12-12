@@ -1,8 +1,12 @@
-# agent-workflow
+# Agent Workflow Specification
 
-Zero-dependency TypeScript/Node 22+ library and CLI for **deterministic + LLM agent workflows** and **software factories** with **no LLM API keys**.
+Define routines in YAML and use your agent to run them. Code handles explicit rules and operations. Prompts handle judgment. A repository can hold multiple workflows.
 
-**Core principle:** *LLM for judgment, code for protocol.* Your host coding agent (Replit Routine, Claude Code, Codex, etc.) is the runtime. Code owns step order, schemas, scope gates, run state, and human pause/resume.
+Start with [Draft 0.1](./SPEC.md), the [authoring guide](./AUTHORING.md), and the [morning brief example](./examples/home/README.md).
+
+## Optional Node CLI
+
+The included CLI supports the draft format and additional features, including TypeScript workflow definitions, gates, and saved runs. It requires Node 22.18 or later.
 
 ## Install in any project
 

@@ -1,0 +1,24 @@
+# Create a workflow with your agent
+
+Give your agent the link to [the specification](./SPEC.md) and a request like
+“Create a repo with a morning brief for me and Jenny. Choose one local story
+and email it to us.”
+
+1. Identify the inputs, intended recipients, output, and any user decisions.
+   Ask for a missing destination or connection when it affects the request.
+2. Create a workflow folder and its YAML file. Put operations with explicit
+   rules in code. Give each judgment step a short prompt that describes its
+   input and expected output.
+3. Put choices the user may change, such as feeds and recipients, in readable
+   configuration. Keep credentials in the host. Document how code is invoked
+   and which connected tools live execution requires.
+4. Preview the workflow with sample input. Show the user the proposed output
+   and destinations. Report any missing connection accurately.
+
+## Change an existing routine
+
+Try “Remove Jenny from the email and send the brief to the household Slack
+channel too.” In the [worked example](./examples/home/README.md), edit the
+email recipient list and add the Slack destination in settings.json. Run the
+preview again. The same editorial prompt still selects the story. For a live
+workflow, the delivery implementation must support each configured destination.
