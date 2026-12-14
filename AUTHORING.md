@@ -6,15 +6,26 @@ and email it to us.”
 
 1. Identify the inputs, intended recipients, output, and any user decisions.
    Ask for a missing destination or connection when it affects the request.
-2. Create a workflow folder and its YAML file. Put operations with explicit
-   rules in code. Give each judgment step a short prompt that describes its
-   input and expected output.
-3. Put choices the user may change, such as feeds and recipients, in readable
-   configuration. Keep credentials in the host. Document how code is invoked
-   and which connected tools live execution requires.
-4. Design every workflow for an ephemeral runner. Do not depend on local `runs/`
-   files from earlier runs. Derive watermarks and deduplication from external
-   systems of record (Slack history, GitHub issues or PRs, Notion, email). Use
+2. Create a workflow folder and its YAML file. Push mechanical work into
+   deterministic code steps (due checks, bot and noise filtering, API fetches,
+   deduplication, formatting, validation gates, and delivery). Give each
+   judgment step a short prompt that describes its input and expected output so
+   LLM tokens go strictly to judgment, synthesis, and triage.
+3. Keep the workflow repository as the single source of truth. Put choices the
+   user may change, such as feeds, channel lists, schedules, and recipients, in
+   readable repository configuration. Host trigger and dispatcher scripts must
+   read workflow definitions, schedules, and target config from the repository
+   at runtime rather than hardcoding business config in host routines, so repo
+   updates take effect without editing host routines. Keep credentials in the
+   host, and document how code is invoked and which connected tools live
+   execution requires.
+4. Design every workflow for zero-token triggers and an ephemeral runner. Prefer
+   native event webhooks or deterministic code pre-checkers that inspect
+   external state (schedules, new human messages, PR comments) and exit silently
+   with zero LLM tokens when nothing is due or new, waking an LLM turn only
+   when real work is confirmed. Do not depend on local `runs/` files from
+   earlier runs. Derive watermarks and deduplication from external systems of
+   record (Slack history, GitHub issues or PRs, Notion, email). Use
    `mode: poll` on `event` triggers when push webhooks are unavailable, and exit
    silently as `noop` when nothing new clears the bar.
 5. Preview the workflow with sample input. Show the user the proposed output

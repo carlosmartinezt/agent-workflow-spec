@@ -56,6 +56,21 @@ Hosts and workflows choose their own schedules, connectors, storage,
 approval mechanisms, and delivery behavior. Additional fields may describe
 these features. Authors should document any extension required for execution.
 
+### Zero-token triggers and deterministic execution
+
+Workflows and hosts should minimize LLM token usage by keeping detection and
+mechanical work in deterministic code:
+
+- **Zero-token triggers:** Prefer native event webhooks (such as GitHub pull
+  request or issue webhooks) or deterministic code pre-checkers that inspect
+  external state (schedules, new human messages, PR comments) and exit silently
+  with zero LLM tokens when nothing is due or new. Wake an LLM agent turn only
+  after deterministic checks confirm real work.
+- **Low-token deterministic execution:** Push mechanical work into `run` code
+  steps (due checks, bot and noise filtering, API fetches, deduplication,
+  formatting, validation gates, and delivery) so `prompt` steps spend LLM
+  tokens strictly on judgment, synthesis, and triage.
+
 ### Single-routine dispatcher
 
 The default host pattern is one recurring heartbeat routine per repository (for
@@ -65,6 +80,18 @@ workflows that are due by their `schedule` cron (in the trigger's `timezone`)
 or that declare an `event` trigger with `mode: poll`. This keeps scheduling
 declarative inside `workflow.yaml` without maintaining a separate host job per
 workflow.
+
+### Repository as single source of truth
+
+The workflow repository is the single source of truth for workflow behavior,
+including host trigger and dispatcher scripts:
+
+- Deterministic trigger and dispatcher scripts in the host runtime must read
+  workflow definitions, schedules, and target configuration (such as channel
+  lists, recipients, or filters) from the workflow repository at runtime rather
+  than hardcoding business configuration in host platform routines.
+- Updating the repository should update trigger and dispatch behavior
+  automatically without editing host routines.
 
 ### Ephemeral runner and externalized state
 
