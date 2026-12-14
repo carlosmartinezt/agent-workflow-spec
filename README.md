@@ -97,12 +97,9 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 
 The default host pattern is one recurring heartbeat routine per repository (for example, hourly). On each tick, run `npx agent-workflow due --json` to find which workflows are due by schedule or `mode: poll` event trigger, and start only those workflows.
 
+Prefer webhooks or code checks that exit with zero LLM tokens when nothing is due or new, and keep mechanical work in `run` steps so `prompt` steps only handle judgment. Host trigger and dispatcher scripts should read schedules and target config from this repository at runtime so repo changes take effect without editing host routines.
+
 Runners are ephemeral and disposable: every run must work cleanly from a brand-new chat, agent, or sandbox with zero local disk history. Treat `runs/` as local scratch space and derive watermarks and deduplication from external systems of record (Slack, GitHub, Notion, email, etc.). When a triggered run finds nothing new or nothing clearing the bar, exit silently as a `noop` without notifying the user.
-
-## Zero-token triggers and single source of truth
-
-- **Zero-token triggers and low-token execution:** Prefer native event webhooks (for example, GitHub PR or issue webhooks) or deterministic code pre-checkers that inspect external state (schedules, new human messages, PR comments) and exit silently with zero LLM tokens when nothing is due or new. Wake an LLM agent turn only when deterministic checks confirm real work, and push mechanical work (due checks, bot and noise filtering, API fetches, deduplication, formatting, validation gates, and delivery) into `run` code steps so LLM tokens are spent strictly on judgment, synthesis, and triage.
-- **Workflow repository as single source of truth:** Deterministic trigger and dispatcher scripts in the host runtime must read workflow definitions, schedules, and target config (such as channel lists or recipients) from the workflow repository at runtime rather than hardcoding business config in host platform routines. Updating the repo updates trigger behavior automatically without editing host routines.
 
 ## Human input and retries
 
