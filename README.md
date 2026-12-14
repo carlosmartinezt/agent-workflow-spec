@@ -97,6 +97,8 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 
 The default host pattern is one recurring heartbeat routine per repository (for example, hourly). On each tick, run `npx agent-workflow due --json` to find which workflows are due by schedule or `mode: poll` event trigger, and start only those workflows.
 
+Prefer webhooks or code checks that exit with zero LLM tokens when nothing is due or new, and keep mechanical work in `run` steps so `prompt` steps only handle judgment. Host trigger and dispatcher scripts should read schedules and target config from this repository at runtime so repo changes take effect without editing host routines.
+
 Runners are ephemeral and disposable: every run must work cleanly from a brand-new chat, agent, or sandbox with zero local disk history. Treat `runs/` as local scratch space and derive watermarks and deduplication from external systems of record (Slack, GitHub, Notion, email, etc.). When a triggered run finds nothing new or nothing clearing the bar, exit silently as a `noop` without notifying the user.
 
 ## Human input and retries

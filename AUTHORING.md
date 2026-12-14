@@ -6,16 +6,18 @@ and email it to us.”
 
 1. Identify the inputs, intended recipients, output, and any user decisions.
    Ask for a missing destination or connection when it affects the request.
-2. Create a workflow folder and its YAML file. Put operations with explicit
-   rules in code. Give each judgment step a short prompt that describes its
-   input and expected output.
-3. Put choices the user may change, such as feeds and recipients, in readable
-   configuration. Keep credentials in the host. Document how code is invoked
-   and which connected tools live execution requires.
-4. Design every workflow for an ephemeral runner. Do not depend on local `runs/`
-   files from earlier runs. Derive watermarks and deduplication from external
-   systems of record (Slack history, GitHub issues or PRs, Notion, email). Use
-   `mode: poll` on `event` triggers when push webhooks are unavailable, and exit
+2. Create a workflow folder and its YAML file. Put mechanical work (fetching,
+   filtering, formatting, checks, delivery) in code. Give each judgment step a
+   short prompt that describes its input and expected output.
+3. Keep the repository as the single source of truth. Put choices the user may
+   change (feeds, channels, schedules, recipients) in readable repo config so
+   host trigger scripts read them at runtime instead of hardcoding them. Keep
+   credentials in the host, and document how code runs and which tools it needs.
+4. Design for zero-token triggers and an ephemeral runner. Prefer webhooks or
+   code checks that exit silently with zero LLM tokens when nothing is due or
+   new. Do not depend on local `runs/` files from earlier runs; derive
+   watermarks and deduplication from external systems of record (Slack, GitHub,
+   Notion, email). Use `mode: poll` when webhooks are unavailable, and exit
    silently as `noop` when nothing new clears the bar.
 5. Preview the workflow with sample input. Show the user the proposed output
    and destinations. Report any missing connection accurately.

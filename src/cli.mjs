@@ -24,6 +24,8 @@ You are the runtime for this repository. Code owns deterministic steps, gates, a
 ## Ephemeral runner and dispatcher
 - Treat the runner as ephemeral and disposable. Every run must work from a brand-new chat, agent, or sandbox with zero local disk history.
 - Local \`runs/\` files are scratch space only. Derive watermarks, deduplication, and state checks from external systems of record (Slack history, GitHub issues or PRs, Notion, email, etc.).
+- Use zero-token triggers: prefer webhooks or code checks that exit with 0 LLM tokens when nothing is due or new. Keep mechanical work in code steps and save LLM tokens for judgment.
+- Keep this repo as the single source of truth: host trigger scripts should read schedules and config from this repo at runtime instead of hardcoding them.
 - On a scheduled heartbeat tick (for example, one hourly routine for the whole repo), run \`npx agent-workflow due --json\` to see which workflows are due by schedule or \`mode: poll\` event trigger, and start only those workflows.
 - If a triggered run checks its sources and finds nothing new or nothing clearing the bar, exit silently as a \`noop\` without notifying the user.
 

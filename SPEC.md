@@ -56,6 +56,15 @@ Hosts and workflows choose their own schedules, connectors, storage,
 approval mechanisms, and delivery behavior. Additional fields may describe
 these features. Authors should document any extension required for execution.
 
+### Zero-token triggers and deterministic steps
+
+- **Zero-token triggers:** Prefer webhooks or code checks that exit with zero
+  LLM tokens when nothing is due or new. Wake an LLM only when real work is
+  confirmed.
+- **Deterministic steps:** Keep mechanical work (fetching, filtering,
+  formatting, validation, delivery) in `run` steps. Save `prompt` steps for
+  judgment.
+
 ### Single-routine dispatcher
 
 The default host pattern is one recurring heartbeat routine per repository (for
@@ -65,6 +74,13 @@ workflows that are due by their `schedule` cron (in the trigger's `timezone`)
 or that declare an `event` trigger with `mode: poll`. This keeps scheduling
 declarative inside `workflow.yaml` without maintaining a separate host job per
 workflow.
+
+### Repository as single source of truth
+
+Host trigger and dispatcher scripts should read workflow definitions, schedules,
+and target config from the workflow repository at runtime instead of hardcoding
+them in host routines. Updating the repository should update trigger behavior
+without editing the host.
 
 ### Ephemeral runner and externalized state
 
