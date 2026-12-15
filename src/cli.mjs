@@ -14,7 +14,7 @@ import {
   stepKind,
   verifyLlmGate,
 } from "./runner.mjs";
-import { getRunTrace, listTraceRuns } from "./trace.mjs";
+import { getRunTrace, listTraceRuns, pushRunTrace } from "./trace.mjs";
 import { evaluateDueWorkflows } from "./due.mjs";
 
 const STARTER_AGENTS_MD = `# Agent Workflow Loop
@@ -53,6 +53,7 @@ const args = process.argv.slice(2);
 const dryRun = args.includes("--dry");
 const jsonOutput = args.includes("--json");
 const strayFlag = args.includes("--stray");
+const allFlag = args.includes("--all");
 
 function flagValue(name) {
   const idx = args.indexOf(name);
@@ -73,6 +74,8 @@ const valuedFlags = new Set([
   "--cost-usd",
   "--now",
   "--window-minutes",
+  "--url",
+  "--routine",
 ]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
@@ -88,6 +91,8 @@ const outputTokensRaw = flagValue("--output-tokens");
 const costUsdRaw = flagValue("--cost-usd");
 const nowFlag = flagValue("--now");
 const windowMinutesRaw = flagValue("--window-minutes");
+const urlFlag = flagValue("--url");
+const routineFlag = flagValue("--routine");
 
 function parseNonNegNumber(raw, flagName) {
   if (raw == null) return undefined;
@@ -133,6 +138,7 @@ function usage() {
   agent-workflow status [runId]                    Show status of one run or list recent runs
   agent-workflow runs   [--workflow <name>] [--limit <n>] [--json]  List recorded runs from the trace database
   agent-workflow trace  <runId> [--json]           Show step attempts, durations, and events for a run
+  agent-workflow push-trace [runId] [--all] [--url <url>] [--routine <name>] [--json]  Push recorded trace(s) to the configured traceWebhook
   agent-workflow prune  [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]  Remove old finished run folders while keeping traces.sqlite`);
   process.exit(2);
 }
@@ -342,6 +348,49 @@ if (cmd === "trace") {
     }
   }
   process.exit(0);
+}
+
+if (cmd === "push-trace") {
+  const pushOpts = {
+    ...(urlFlag ? { url: urlFlag } : {}),
+    ...(routineFlag ? { routineName: routineFlag } : {}),
+    silent: true,
+  };
+  let targetIds = [];
+  if (arg1) {
+    targetIds = [arg1];
+  } else if (allFlag) {
+    targetIds = listTraceRuns(config, { workflow: workflowFilter, limit: limitValue }).map((r) => r.runId);
+  } else {
+    const latest = listTraceRuns(config, { workflow: workflowFilter, limit: 1 });
+    if (latest[0]) targetIds = [latest[0].runId];
+  }
+
+  if (targetIds.length === 0) {
+    console.error("No traced runs found to push.");
+    process.exit(1);
+  }
+
+  const results = [];
+  let failures = 0;
+  for (const id of targetIds) {
+    const res = await pushRunTrace(config, id, pushOpts);
+    results.push({ runId: id, ...res });
+    if (!res.pushed) failures += 1;
+  }
+
+  if (jsonOutput) {
+    console.log(JSON.stringify(results.length === 1 && !allFlag ? results[0] : results, null, 2));
+  } else {
+    for (const r of results) {
+      if (r.pushed) {
+        console.log(`PUSHED  ${r.runId} (HTTP ${r.status})`);
+      } else {
+        console.error(`FAILED  ${r.runId}: ${r.error ?? r.reason}`);
+      }
+    }
+  }
+  process.exit(failures > 0 ? 1 : 0);
 }
 
 if (cmd === "prune") {

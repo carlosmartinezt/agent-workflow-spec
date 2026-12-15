@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
@@ -11,8 +14,10 @@ import {
   getTraceStorePath,
   listTraceRuns,
   pruneRuns,
+  pushRunTrace,
   recordHumanInput,
   resolveEscalation,
+  resolveTraceWebhook,
   runDoctor,
   startRun,
   verifyLlmGate,
@@ -449,4 +454,133 @@ test("trace records automatic LLM size estimates and optional exact usage/cost t
   const runsText = call("runs").stdout;
   assert.match(runsText, /llm=2/);
   assert.match(runsText, /\$0\.0025/);
+});
+
+test("traceWebhook automatically pushes completed runs with bearer auth and fails softly when unreachable", async (t) => {
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      received.push({
+        method: req.method,
+        url: req.url,
+        auth: req.headers.authorization ?? null,
+        payload: JSON.parse(body),
+      });
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const webhookUrl = `http://127.0.0.1:${port}/api/ingest`;
+
+  const runsDir = mkdtempSync(join(tmpdir(), "agent-workflow-webhook-"));
+  t.after(() => rmSync(runsDir, { recursive: true, force: true }));
+
+  process.env.TEST_TRACE_WEBHOOK_TOKEN = "secret-xyz";
+  t.after(() => delete process.env.TEST_TRACE_WEBHOOK_TOKEN);
+
+  const config = {
+    runsDir,
+    project: "customer-signals",
+    traceWebhook: {
+      url: webhookUrl,
+      routineName: "Customer Signals",
+      tokenEnv: "TEST_TRACE_WEBHOOK_TOKEN",
+    },
+  };
+
+  assert.equal(resolveTraceWebhook(config).token, "secret-xyz");
+  assert.equal(resolveTraceWebhook({ traceWebhook: false }), null);
+
+  const wf = {
+    name: "signal-check",
+    steps: [
+      {
+        id: "poll",
+        async run() {
+          return { status: "pass", summary: "Checked signals", evidence: [] };
+        },
+      },
+    ],
+  };
+
+  const manifest = startRun(wf, false, config);
+  const done = await advanceRun(wf, manifest.runId, config);
+  assert.equal(done.status, "done");
+
+  assert.equal(received.length, 1);
+  assert.equal(received[0].method, "POST");
+  assert.equal(received[0].url, "/api/ingest");
+  assert.equal(received[0].auth, "Bearer secret-xyz");
+  assert.equal(received[0].payload.routineName, "Customer Signals");
+  assert.equal(received[0].payload.run.runId, manifest.runId);
+  assert.equal(received[0].payload.steps.length, 1);
+  assert.ok(received[0].payload.events.some((e) => e.eventType === "run.done"));
+
+  // Unreachable webhook must not fail the workflow run
+  const badConfig = {
+    runsDir,
+    traceWebhook: { url: "http://127.0.0.1:1/api/ingest", timeoutMs: 500 },
+  };
+  const m2 = startRun(wf, true, badConfig);
+  const done2 = await advanceRun(wf, m2.runId, badConfig);
+  assert.equal(done2.status, "done");
+
+  // Explicit pushRunTrace works on demand
+  const manualPush = await pushRunTrace(config, m2.runId, { silent: true });
+  assert.equal(manualPush.pushed, true);
+  assert.equal(received.length, 2);
+  assert.equal(received[1].payload.run.runId, m2.runId);
+});
+
+test("CLI push-trace backfills runs to a configured webhook", async (t) => {
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      received.push(JSON.parse(body));
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const webhookUrl = `http://127.0.0.1:${port}/api/ingest`;
+
+  const cwd = mkdtempSync(join(tmpdir(), "agent-workflow-push-cli-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "workflows"));
+  writeFileSync(
+    join(cwd, "workflows", "echo.mjs"),
+    `export default { name: "echo", steps: [{ id: "s1", async run() { return { status: "pass", summary: "ok", evidence: [] }; } }] };\n`,
+  );
+
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const call = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+
+  assert.equal(call("start", "echo", "--dry").status, 0);
+  assert.equal(call("start", "echo", "--dry").status, 0);
+
+  const pushAll = await execFileAsync(
+    process.execPath,
+    [cli, "push-trace", "--all", "--url", webhookUrl, "--routine", "Automations at work", "--json"],
+    { cwd, encoding: "utf8" },
+  );
+  const parsed = JSON.parse(pushAll.stdout);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed.every((r) => r.pushed), true);
+  assert.equal(received.length, 2);
+  assert.equal(received[0].routineName, "Automations at work");
 });

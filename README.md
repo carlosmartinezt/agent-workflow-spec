@@ -91,6 +91,7 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow status [runId]` | Inspects run manifests on disk. |
 | `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `runs/traces.sqlite`. |
 | `npx agent-workflow trace <runId> [--json]` | Prints step attempts, durations, retries, and lifecycle events for a run. |
+| `npx agent-workflow push-trace [runId] [--all] [--url <url>] [--routine <name>]` | Pushes one run (default: latest) or `--all` recent runs from `runs/traces.sqlite` to a remote `traceWebhook` endpoint. |
 | `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `runs/traces.sqlite`. |
 
 ## Ephemeral single-routine dispatcher
@@ -116,6 +117,21 @@ An interrupted code step can run again. For actions like sending an email, use a
 Every run stores bulky step artifacts in `runs/<runId>/` and records structured execution history (runs, step attempts, durations, retries, gate failures, escalations, errors, LLM attempt counts, estimated tokens from prompt/input/output size, and optional exact token/cost usage) in a local SQLite database at `runs/traces.sqlite` using Node 22's built-in `node:sqlite`.
 
 Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`). Hosts or wrappers can optionally pass `--model`, `--input-tokens`, `--output-tokens`, and `--cost-usd` to `gate` (or set `AGENT_WORKFLOW_RUNNER`, `AGENT_WORKFLOW_MODEL`, `AGENT_WORKFLOW_INPUT_TOKENS`, `AGENT_WORKFLOW_OUTPUT_TOKENS`, `AGENT_WORKFLOW_COST_USD`) when exact telemetry is available. Run `npx agent-workflow prune --keep-days 30` (or `--keep <n>` / `--stray`) to clean up old artifact folders without removing trace history from `runs/traces.sqlite`.
+
+To stream traces automatically to an external visualizer or Postgres store (useful for ephemeral runners), configure `traceWebhook` in `config.json` (or set `AGENT_WORKFLOW_TRACE_WEBHOOK_URL`, `AGENT_WORKFLOW_ROUTINE_NAME`, and `AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN`):
+
+```json
+{
+  "project": "automations-at-work",
+  "traceWebhook": {
+    "url": "https://your-visualizer.replit.app/api/ingest",
+    "routineName": "Automations at work",
+    "tokenEnv": "INGEST_TOKEN"
+  }
+}
+```
+
+When configured, the runner pushes the run trace automatically when a run finishes, fails, or pauses for `needs_input` (failing softly with a warning if the endpoint is unreachable). You can also backfill past runs with `npx agent-workflow push-trace --all`.
 
 ## Built-in deterministic gates
 

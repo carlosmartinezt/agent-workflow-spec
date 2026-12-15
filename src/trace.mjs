@@ -499,3 +499,89 @@ export function getRunTrace(config = {}, runId) {
     { create: false },
   );
 }
+
+/**
+ * Resolve optional remote trace webhook configuration from config.json or environment variables.
+ * Supports:
+ *   - config.traceWebhook = "https://.../api/ingest"
+ *   - config.traceWebhook = { url, routineName?, token?, tokenEnv?, timeoutMs? }
+ *   - AGENT_WORKFLOW_TRACE_WEBHOOK_URL, AGENT_WORKFLOW_ROUTINE_NAME, AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN
+ */
+export function resolveTraceWebhook(config = {}, overrides = {}) {
+  if (config?.traceWebhook === false && !overrides.url) return null;
+  const raw = typeof config?.traceWebhook === "string"
+    ? { url: config.traceWebhook }
+    : (config?.traceWebhook && typeof config.traceWebhook === "object" ? config.traceWebhook : {});
+
+  const url = (overrides.url ?? raw.url ?? process.env.AGENT_WORKFLOW_TRACE_WEBHOOK_URL ?? "").trim();
+  if (!url) return null;
+
+  const routineName = (
+    overrides.routineName ??
+    raw.routineName ??
+    process.env.AGENT_WORKFLOW_ROUTINE_NAME ??
+    config?.project ??
+    ""
+  ).trim() || null;
+
+  const tokenFromEnv = raw.tokenEnv ? process.env[raw.tokenEnv] : undefined;
+  const token = (
+    overrides.token ??
+    raw.token ??
+    tokenFromEnv ??
+    process.env.AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN ??
+    ""
+  ).trim() || null;
+
+  const timeoutMs = Number.isFinite(Number(overrides.timeoutMs ?? raw.timeoutMs))
+    ? Math.max(500, Number(overrides.timeoutMs ?? raw.timeoutMs))
+    : 5000;
+
+  return { url, routineName, token, timeoutMs };
+}
+
+/**
+ * Push a recorded run trace from SQLite to an HTTP trace webhook endpoint.
+ * Never throws when strict is false (default) so webhook downtime cannot break a workflow run.
+ */
+export async function pushRunTrace(config = {}, runId, options = {}) {
+  const webhook = resolveTraceWebhook(config, options);
+  if (!webhook) return { pushed: false, skipped: true, reason: "unconfigured" };
+
+  const trace = getRunTrace(config, runId);
+  if (!trace) return { pushed: false, skipped: false, reason: "not_found" };
+
+  const headers = { "Content-Type": "application/json" };
+  if (webhook.token) {
+    headers.Authorization = `Bearer ${webhook.token}`;
+  }
+
+  const body = JSON.stringify({
+    ...(webhook.routineName ? { routineName: webhook.routineName } : {}),
+    ...trace,
+  });
+
+  try {
+    const res = await fetch(webhook.url, {
+      method: "POST",
+      headers,
+      body,
+      signal: AbortSignal.timeout(webhook.timeoutMs),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      const detail = `HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`;
+      if (!options.silent) {
+        console.error(`WARN  traceWebhook push failed for ${runId} (${detail})`);
+      }
+      return { pushed: false, status: res.status, error: detail };
+    }
+    return { pushed: true, status: res.status, runId };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!options.silent) {
+      console.error(`WARN  traceWebhook push failed for ${runId} (${message})`);
+    }
+    return { pushed: false, status: null, error: message };
+  }
+}

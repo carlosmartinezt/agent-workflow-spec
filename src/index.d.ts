@@ -43,6 +43,31 @@ export interface TraceStoreConfig {
   path?: string;
 }
 
+export interface TraceWebhookConfig {
+  url: string;
+  routineName?: string;
+  token?: string;
+  tokenEnv?: string;
+  timeoutMs?: number;
+}
+
+export interface PushTraceOptions {
+  url?: string;
+  routineName?: string;
+  token?: string;
+  timeoutMs?: number;
+  silent?: boolean;
+}
+
+export interface PushTraceResult {
+  pushed: boolean;
+  skipped?: boolean;
+  reason?: string;
+  status?: number | null;
+  runId?: string;
+  error?: string;
+}
+
 export interface TriggerDef {
   type: "manual" | "schedule" | "event";
   cron?: string;
@@ -71,6 +96,7 @@ export interface WorkflowConfig {
   usage?: StepUsage;
   escalation?: EscalationConfig;
   traceStore?: TraceStoreConfig | string | false;
+  traceWebhook?: TraceWebhookConfig | string | false;
   scope?: {
     allowed?: string[];
     protected?: string[];
@@ -266,5 +292,10 @@ export interface DueResult {
 export function getTraceStorePath(config?: WorkflowConfig): string | null;
 export function listTraceRuns(config?: WorkflowConfig, options?: { workflow?: string; limit?: number }): TraceRun[];
 export function getRunTrace(config?: WorkflowConfig, runId?: string): RunTrace | null;
+export function resolveTraceWebhook(
+  config?: WorkflowConfig,
+  overrides?: PushTraceOptions,
+): { url: string; routineName: string | null; token: string | null; timeoutMs: number } | null;
+export function pushRunTrace(config?: WorkflowConfig, runId?: string, options?: PushTraceOptions): Promise<PushTraceResult>;
 export function evaluateDueWorkflows(workflows: Record<string, WorkflowDef>, options?: DueOptions): DueResult;
 export function matchesCron(cronOrExpr: string | object, date: Date, timeZone?: string): boolean;
