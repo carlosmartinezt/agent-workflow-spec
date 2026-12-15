@@ -26,3 +26,4 @@ export {
   pushRunTrace,
 } from "./trace.mjs";
 export { evaluateDueWorkflows, parseCron, matchesCron } from "./due.mjs";
+export { openViewerStore, createViewerServer } from "./viewer.mjs";

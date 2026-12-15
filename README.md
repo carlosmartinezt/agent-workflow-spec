@@ -92,6 +92,7 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `runs/traces.sqlite`. |
 | `npx agent-workflow trace <runId> [--json\|--export]` | Prints step attempts, durations, retries, and lifecycle events for a run. `--export` prints the portable trace document. |
 | `npx agent-workflow push-trace [runId] [--all] [--url <url>] [--project <name>]` | Sends the trace document for one run (default: latest) or `--all` recent runs to the trace webhook. |
+| `npx agent-workflow serve [--port <n>]` | Runs the trace viewer: receives trace documents at `POST /ingest` and shows runs in the browser. |
 | `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `runs/traces.sqlite`. |
 
 ## Ephemeral single-routine dispatcher
@@ -138,6 +139,19 @@ Ephemeral runners lose `runs/traces.sqlite` when the sandbox ends. Set `traceWeb
 - `traceWebhook` can also be a plain URL string, or set with `AGENT_WORKFLOW_TRACE_WEBHOOK_URL`. HTTPS is required except for `localhost`. `AGENT_WORKFLOW_PROJECT` overrides `project`.
 - Export is best effort: it retries once, then prints a warning. A failed export never fails the run. Resend with `npx agent-workflow push-trace --all`, or print a document with `npx agent-workflow trace <runId> --export` to send it another way.
 - `npx agent-workflow doctor` checks the webhook URL.
+
+### Trace viewer
+
+`npx agent-workflow serve` runs a small receiver and viewer: no build step, plain HTML. Point each runner's `traceWebhook` at its `/ingest` path.
+
+```bash
+npx agent-workflow serve --port 3000   # local, stores in runs/viewer.sqlite
+```
+
+- **Pages:** `/` lists runs with filters by project, workflow, and status. `/runs/<runId>` shows steps, a timeline, tokens, cost, and events. Add `.json` for the raw document.
+- **Storage:** SQLite by default. On hosts without a persistent disk (serverless, Replit deployments), set `DATABASE_URL` to a Postgres database and `npm install pg`.
+- **Ingest token:** set `AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN` on the viewer to require that bearer token on `POST /ingest`. Runners send the same variable by default.
+- **Access:** the pages have no login. Host the viewer privately (for example a private deployment, with an access token for runners) when traces hold confidential data.
 
 ## Built-in deterministic gates
 

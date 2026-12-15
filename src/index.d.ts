@@ -344,5 +344,15 @@ export function resolveTraceWebhook(
 ): { url: string; tokenEnv: string; token: string | null; timeoutMs: number } | null;
 export function checkTraceWebhookUrl(url: string): { ok: boolean; reason?: string };
 export function pushRunTrace(config?: WorkflowConfig, runId?: string, options?: PushTraceOptions): Promise<PushTraceResult>;
+
+/** Trace viewer store. Postgres when databaseUrl is set (requires `pg`), otherwise SQLite. */
+export interface ViewerStore {
+  put(doc: TraceDocument): Promise<void>;
+  list(filters?: { project?: string | null; workflow?: string | null; status?: string | null; limit?: number }): Promise<TraceDocument[]>;
+  projects(): Promise<string[]>;
+  get(runId: string): Promise<TraceDocument | null>;
+}
+export function openViewerStore(options?: { databaseUrl?: string; sqlitePath?: string }): Promise<ViewerStore>;
+export function createViewerServer(options: { store: ViewerStore; token?: string | null }): import("node:http").Server;
 export function evaluateDueWorkflows(workflows: Record<string, WorkflowDef>, options?: DueOptions): DueResult;
 export function matchesCron(cronOrExpr: string | object, date: Date, timeZone?: string): boolean;
