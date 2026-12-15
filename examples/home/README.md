@@ -7,11 +7,11 @@ writeArtifact. The example reads two sample stories and previews delivery.
 From this directory with Node 22.18 or later, run:
 
 ```sh
-node ../../bin/cli.mjs start morning-brief --dry
+node ../../src/cli.mjs start morning-brief --dry
 ```
 
 Follow the printed prompt, write its JSON result to outputPath, then run
-`node ../../bin/cli.mjs gate select <runId>`. Read preview.json beside the
+`node ../../src/cli.mjs gate select <runId>`. Read preview.json beside the
 run manifest. To preview a recipient change, replace the destinations in
 the workflow's settings.json and start a fresh run:
 

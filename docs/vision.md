@@ -1,5 +1,9 @@
 # Human-in-Command: Vision
 
+`agent-workflow-spec` is an open, portable format for workflows that AI agents run and humans stay in command of. The repository holds the format ([SPEC.md](../SPEC.md)) and a reference runner (the Node CLI in `src/`).
+
+This page says why the project exists and what it should become. It describes the goal, not the current state. For what is built today, see [What exists today](#what-exists-today), the [roadmap](./roadmap.md), and the [current limitations](./limitations.md).
+
 ## Core Thesis
 
 **Tasks are the unit for agents. Decisions and goals are the unit for humans.**
@@ -15,116 +19,122 @@ In knowledge work, a task is activity, not outcome. Counting tasks completed doe
 - **Agents decide** when the goal is clear and measurable, the mistake is cheap or easy to undo, and the choice is about *how* to execute.
 - **Humans decide** when values conflict, someone must own the outcome, or taste and direction are at stake.
 
-Over time, that line moves as trust grows. The goal of `agent-workflow-spec` is to give anyone using AI agents an open, portable way to run workflows and move that line safely.
+Over time, that line moves as trust grows. The goal of this project is to give anyone using AI agents an open, portable way to run workflows and move that line safely.
 
----
+## Who This Is For
 
-## Authoring: Plain Language to Workflow Code
+- **One person** who already uses an AI agent with access to their tools, and wants recurring work handled in the background with interruptions only for real decisions.
+- **A small team** that wants shared workflows where different people own different approvals, and everyone can see what the agents did.
 
-Creating a workflow should not start with hand-writing boilerplate or copying a rigid template. A person should only need to describe what they want to achieve in plain human language and point their AI agent to the specification. The agent translates that intent into a clean `workflow.yaml`, deterministic code steps, focused judgment prompts, and explicit escalation rules—then previews it before going live.
+It is not aimed at teams that need a workflow engine for high-volume production systems.
 
----
+## What This Project Is
 
-## Single-Player and Multiplayer
+- **A workflow format.** A `workflow.yaml` with ordered steps. Code steps do mechanical work. Prompt steps do judgment. Triggers say when it runs. Escalations say when it stops for a human.
+- **A reference runner.** A zero-dependency CLI that an agent calls to run code steps, check outputs with deterministic gates, pause for human input, and record traces. The runner never calls a model. The agent you already use does the judgment work.
 
-Workflows built on this spec support two operating modes:
+### Non-Goals
 
-1. **Single-player:** Background automations for one person that handle recurring work, respect explicit boundaries, and only interrupt when a real human decision is needed.
-2. **Multiplayer:** Shared workflows for teams or groups where multiple people participate, trigger runs, contribute context, and own different approvals or decisions.
+- **Not an agent.** It does not call models or hold API keys.
+- **Not a scheduler or daemon.** A host (cron, CI, or an agent platform) starts runs.
+- **Not a connector library.** Access to email, chat, and other tools comes from the host.
+- **Not a hosted product.** Everything lives in a repository the user owns.
 
-The same workflow format should scale cleanly from a solo setup to a shared multi-person workflow without rewriting how steps, gates, or traces work.
+### How This Differs From Other Tools
 
----
+These tools are good at what they do, and this format can run on top of several of them. The difference is what each one treats as the main object.
 
-## Escalations
+| Tool type | Good at | What this project adds |
+| --- | --- | --- |
+| Cron and CI pipelines | Running code on a schedule or on push | Judgment steps, decision briefs for humans, and a per-step level of autonomy |
+| Visual automation builders | Connecting apps without code | Workflows as plain files in the user's own repository that any agent can read, edit, and review in a pull request |
+| Durable workflow engines | Reliable long-running execution at scale | Zero infrastructure, and a focus on where the human decides |
+| Agent platform routines | Scheduling an agent inside one product | A format that is not tied to one agent host, model, or connector set |
 
-Escalations are a first-class concept in the workflow specification. When an agent hits ambiguity, risk, or a required approval, it pauses cleanly instead of guessing.
+## Principles
 
-- **Channel-agnostic:** An escalation is not tied to any single app. Depending on the host and user preference, it can be delivered over email, chat, an issue tracker, a dedicated inbox, or a CLI prompt.
-- **Trigger-aware:** Workflows distinguish between **manual** runs (where a human is actively present and escalations can happen inline in the chat or terminal) and **scheduled or event-driven** routines (where no one is watching the runner, so escalations must route to an asynchronous channel).
-- **Flexible routing:** In single-player mode, escalations go to the workflow owner. In multiplayer mode, an escalation can route to any designated human—by person, role, or step ownership—so the right decision-maker answers without creating a bottleneck.
-- **Resumable and auditable:** Once a human responds, the decision is recorded and the workflow resumes from the paused step rather than starting over.
+### 1. Plain language in, workflow code out
+
+Creating a workflow should not start with boilerplate. A person describes what they want in plain language and points their agent at the specification. The agent writes the `workflow.yaml`, the code steps, the judgment prompts, and the escalation rules, then previews the result before it goes live. See the [authoring guide](../AUTHORING.md).
+
+### 2. Code for rules, prompts for judgment
+
+Mechanical work (fetching, filtering, formatting, validation, delivery) belongs in code steps. Prompt steps are for judgment only. Deterministic gates check every prompt step's output before the run moves on.
+
+### 3. One format for one person or many
+
+- **Single-player:** Background automations for one person that handle recurring work, respect explicit boundaries, and only interrupt when a real human decision is needed.
+- **Multiplayer:** Shared workflows where several people trigger runs, add context, and own different approvals.
+
+The same format should scale from one to the other without rewriting steps, gates, or traces.
+
+### 4. Escalations are first-class
+
+When an agent hits ambiguity, risk, or a required approval, it pauses instead of guessing.
+
+- **Channel-agnostic:** An escalation is not tied to one app. It can go over email, chat, an issue tracker, an inbox, or a CLI prompt.
+- **Trigger-aware:** A manual run can escalate inline, because a human is present. A scheduled or event-driven run must route to an asynchronous channel, because no one is watching.
+- **Routed to the right person:** To the owner in single-player mode. To a person, role, or step owner in multiplayer mode.
+- **Resumable and auditable:** The decision is recorded, and the run resumes from the paused step.
 
 Every escalation should read like a **30-second decision brief**:
+
 - **What changed:** One or two lines of context.
 - **Options:** 2 to 3 concrete choices.
 - **Recommendation:** What the agent suggests and why.
 - **Proof:** Direct links to the underlying sources, records, or artifacts.
 
----
+### 5. The trust dial
 
-## The Trust Dial
+Autonomy grows in stages, per decision, not all at once:
 
-Autonomy grows in stages rather than all at once:
-
-1. **Ask first:** The workflow pauses at a deterministic escalation gate (`needs_input`) until a human explicitly approves or answers.
-2. **Act and report:** After the same class of low-risk decision is repeatedly approved, the agent handles it and reports a concise summary.
+1. **Ask first:** The workflow pauses at an escalation gate until a human approves or answers.
+2. **Act and report:** The agent handles a class of low-risk decision and reports a short summary.
 3. **Fully autonomous:** The agent runs silently, records its trace, and only escalates exceptions.
 
----
+### 6. Traces outlive runners
 
-## Traces and Observability
+You cannot safely turn up the trust dial if runs disappear into chat history. Every run starts with fresh context and records structured trace data (status, timings, retries, gate failures, escalations, tokens, and cost when available), separate from bulky step artifacts. Because runners are disposable, each run can be exported as a portable trace document to a shared store. That shared view is what makes the trust dial measurable: how often each workflow escalates, fails a gate, or retries, and what it costs.
 
-You cannot safely turn up the trust dial if runs disappear into chat history. Every run should start with **fresh context**—gathering its own inputs through steps rather than relying on earlier chat messages—and record structured trace data (status, step timings, durations, retries, gate failures, escalations, token estimates, and exact model/cost data when available) in a queryable database, separate from bulky step artifacts.
+### 7. Real outcomes are the eval
 
-Whether a workflow is triggered locally, on a schedule, or by a hosted agent with managed connectors, traces give humans a reliable place to audit what happened, keep usage costs under control, and spot regressions.
+What people do after a run is free, high-signal evaluation data:
 
-Because runners are ephemeral, traces must outlive them. Each run can be exported as a portable **trace document** to a shared store, so history survives the sandbox and a person or team can see every runner's work in one place. That shared view is what makes the trust dial measurable: how often each workflow escalates, fails a gate, or retries, and what it costs. The package ships a minimal viewer, so any person or team can host that view without extra tooling.
-
----
-
-## Outcome-Driven Evals
-
-Running a workflow is only half the loop. Real human behavior after a run is free, high-signal evaluation data:
-
-- **Approvals and edits:** Whether a human accepted a draft as-is, edited it before delivery, or rejected it.
+- **Approvals and edits:** Whether a human accepted a draft as-is, edited it, or rejected it.
 - **Downstream corrections:** Manual edits, comments, or deleted records after a workflow writes to a system of record.
-- **Engagement:** Replies, reactions, or follow-up actions on delivered messages or summaries.
+- **Engagement:** Replies, reactions, or follow-up actions on delivered messages.
 
-Because every run stores its inputs and outputs as artifacts alongside its trace, authors can turn those outcomes into a small labeled dataset (`gold`, `neutral`, `miss`) and replay prompt or step changes against saved runs before shipping a pull request. That closes the feedback loop: every prompt tweak or rule change can be checked to confirm it fixes `miss` cases without regressing `gold` cases.
+Authors should be able to turn those outcomes into a small labeled dataset (`gold`, `neutral`, `miss`) and replay a prompt or step change against saved runs before shipping it.
 
----
+### 8. Spend tokens only on judgment
 
-## Agent-Agnostic Execution and Zero-Token Dispatch
+Waking a model on a timer just to check whether work exists does not scale.
 
-A workflow repository should work with **any** AI agent that has access to the user's tools and connections. Pointing an agent at the repository should be enough for it to understand the workflows, infer whether a run is manual, scheduled, or event-driven, and execute—or schedule—them without hand-written boilerplate.
+- **Zero-token triggers:** Prefer webhooks or code checks that exit with zero LLM tokens when nothing is due or new.
+- **One heartbeat per repository:** A single recurring routine checks which workflows are due and starts only those.
+- **Repository as the single source of truth:** Hosts read schedules, definitions, and config from the repository at runtime.
+- **Ephemeral runners and silent exits:** A run must work from a brand-new sandbox with no local history, keep watermarks in external systems of record, and exit silently when there is nothing to do.
 
-At the same time, **waking an LLM on a frequent timer just to check whether work exists does not scale**:
+## What Exists Today
 
-- **Zero-token triggers and low-token runs:** Prefer webhooks or code checks that exit silently with **zero LLM tokens** when nothing is due or new. Wake an LLM only when real work exists, and keep mechanical work in code steps so tokens go to judgment.
-- **Single-routine heartbeat dispatcher (default pattern):** Run one recurring heartbeat routine per repository (for example, hourly). On each tick, evaluate every `workflow.yaml` with `agent-workflow due` and start only workflows due by schedule or a `mode: poll` event trigger (used when push webhooks are unavailable or blocked by admin controls).
-- **Repository as single source of truth:** Host trigger and dispatcher scripts should read schedules, workflow definitions, and target config from the repository at runtime instead of hardcoding them in host routines.
-- **Ephemeral runners and silent `noop` exits:** Runners are disposable and must work from a brand-new chat or sandbox with zero local disk history. Local `runs/` files are scratch space only; watermarks and deduplication live in external systems of record (Slack, GitHub, Notion, email). When a triggered run finds nothing new or nothing clearing the bar, it exits cleanly as a silent `noop` without interrupting the user.
+| Idea | Status |
+| --- | --- |
+| Workflow format with code and prompt steps | Built. Covered by [SPEC.md](../SPEC.md) and the schema. |
+| Deterministic gates | Built in the runner. Not yet defined in the spec or schema. |
+| Triggers and the `due` dispatcher | Built. |
+| Pause for human input and resume | Built for a runner that keeps its local disk. Not yet durable across ephemeral runners. |
+| Trigger-aware escalation routing | Declared in config and passed to the agent. Delivery depends on the host. |
+| 30-second decision brief | Guidance only. An escalation carries a free-text question. |
+| Trust dial | Not built. No autonomy level exists in the format. |
+| Traces, remote export, and viewer | Built. |
+| Outcome labels and replay | Not built. |
 
----
+## Open Questions
 
-## Roadmap
+These need answers before the trust dial can be built:
 
-### Phase 1: Prove the Single-Player Loop
-- Run recurring single-player workflows with deterministic code gates, structured traces, and a clean escalation path (email, chat, or CLI) using the 30-second brief.
-- Exercise the trust dial on one high-frequency loop before expanding to more workflows.
-
-### Phase 2: Expand to Multiplayer and Higher Autonomy
-- Route escalations to different humans in shared workflows and record who decided what and why.
-- Let teammates contribute context, review outputs, and approve high-impact actions with minimal friction.
-- Graduate repeated low-risk decisions from "ask first" to "act and report."
-
-### Phase 3: Measure Outcomes and Standardize
-- Track what actually matters instead of raw task counts:
-  - Share of routine work handled autonomously vs. escalated.
-  - Time spent gathering context before making a decision.
-  - Gate pass rates, retry rates, and real outcomes delivered.
-- Keep the specification open and runner-agnostic so workflows remain portable across any agent host, model, and connector ecosystem.
-
----
-
-## Current Limitations and Future Directions
-
-Draft 0.1 intentionally optimizes for simplicity and zero external infrastructure. As adoption grows from single-machine loops to multiplayer setups, several known limitations point to future improvements:
-
-- **Trace export delivery:** Traces default to a local SQLite file (`runs/traces.sqlite`). Remote trace export sends each run as a complete trace document over an HTTPS webhook, so cloud, multi-machine, and multiplayer setups can share one store. Delivery is best effort with no durable outbox: if every export fails before an ephemeral runner shuts down, that run's trace is lost. Exports carry trace data only, not artifacts.
-- **Automatic artifact archiving:** Local artifact folders can be cleaned manually with `prune` (preserving trace history in SQLite), while automatic retention policies and optional remote object storage for long-lived artifacts remain future work.
-- **Single-step replay:** Runs currently start from step 1. A first-class step replay capability would let authors iterate on a downstream step against saved artifacts from a previous run without re-fetching inputs or re-running earlier model steps.
-- **Host dependency for zero-token scheduling and hooks:** Because the runner has no built-in daemon, sustainable high-frequency event monitoring (such as checking incoming mail or webhooks every minute at zero token cost) depends on a host that can run deterministic checks before waking an LLM—whereas pure LLM-scheduled platforms pay a wakeup cost on every poll and are best kept to coarse cadences or self-scheduled workflow times.
-- **Cost visibility across runners:** The trace database records LLM attempt counts and automatic character-based token estimates for every runner, plus exact token counts and USD cost when a host reports them; subscription-based chat runners that do not expose billing telemetry remain limited to estimates and retry counts.
-- **Standardized escalation delivery and multiplayer identity:** Workflows can declare trigger-aware escalation channels, while actual delivery and reply collection depend on the host. Future revisions can standardize delivery confirmations (`escalation.sent`), responder attribution in multiplayer workflows, and preflight verification of configured escalation channels.
+- **What is a "class of decision"?** The format needs a way to name it so approvals can be counted.
+- **What earns a promotion?** A streak of approvals alone is weak evidence, because people approve without reading. Reversibility and the cost of a mistake should count too.
+- **Who promotes?** The agent can suggest it, but a human should decide.
+- **What causes a demotion?** One bad autonomous action should be able to move a step back to "ask first".
+- **What is the minimum decision record?** Who decided, what they chose, and what they saw at the time.

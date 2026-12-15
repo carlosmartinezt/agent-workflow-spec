@@ -2,7 +2,7 @@
 
 Define workflows in YAML and use your agent to run them. Code handles explicit rules and operations. Prompts handle judgment. Triggers decide when a workflow runs (`manual`, `schedule`, or `event`). A repository can hold multiple workflows.
 
-Start with [Draft 0.1](./SPEC.md), the [vision](./docs/vision.md), and the [authoring guide](./AUTHORING.md).
+Start with [Draft 0.1](./SPEC.md), the [vision](./docs/vision.md), and the [authoring guide](./AUTHORING.md). See also the [roadmap](./docs/roadmap.md) and [current limitations](./docs/limitations.md).
 
 ## Optional Node CLI
 
@@ -11,7 +11,7 @@ The included CLI supports the draft format and additional features, including Ty
 ## Install in any project
 
 ```bash
-npm install github:carlosmartinezt/agent-workflow
+npm install github:carlosmartinezt/agent-workflow-spec
 ```
 
 Optional: scaffold the minimal runner files (`AGENTS.md`, `workflows/`, and `.gitignore`, never overwriting existing files):
