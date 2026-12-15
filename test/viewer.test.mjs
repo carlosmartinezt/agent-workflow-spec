@@ -33,7 +33,8 @@ test("viewer receives runner exports, replaces by run_id, and renders runs", asy
   assert.deepEqual(await store.projects(), ["Customer Signals"]);
 
   const list = await (await fetch(`${base}/?project=Customer%20Signals`)).text();
-  assert.match(list, /1 runs · 0 failed/);
+  assert.match(list, /Traces/);
+  assert.match(list, /Customer Signals/);
   assert.match(list, /digest/);
 
   const run = await fetch(`${base}/runs/${encodeURIComponent(manifest.runId)}`);

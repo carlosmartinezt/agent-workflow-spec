@@ -175,7 +175,7 @@ Ephemeral runners lose `runs/traces.sqlite` when the sandbox ends. Set `traceWeb
 npx agent-workflow serve --port 3000   # local, stores in runs/viewer.sqlite
 ```
 
-- **Pages:** `/` lists runs with filters by project, workflow, and status. `/runs/<runId>` shows steps, a timeline, tokens, cost, and events. Add `.json` for the raw document.
+- **Pages:** `/` shows totals, one card per workflow with its recent runs, filters (project, workflow, status, trigger), and the run table. `/runs/<runId>` shows the step timeline, tokens, cost, events, and any question waiting for you. Click a step for its details. Add `.json` for the raw document.
 - **Storage:** SQLite by default. On hosts without a persistent disk (serverless, Replit deployments), set `DATABASE_URL` to a Postgres database and `npm install pg`.
 - **Ingest token:** set `AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN` on the viewer to require that bearer token on `POST /ingest`. Runners send the same variable by default.
 - **Access:** the pages have no login. Host the viewer privately (for example a private deployment, with an access token for runners) when traces hold confidential data.
