@@ -1,6 +1,6 @@
 # Current Limitations and Future Directions
 
-Draft 0.1 intentionally optimizes for simplicity and zero external infrastructure. This page lists what the [vision](./vision.md) describes but the spec and runner do not do yet, and the known limits of what is built. The [roadmap](./roadmap.md) says what comes next.
+Draft 0.1 intentionally optimizes for simplicity and zero external infrastructure. This page lists what the [vision](./vision.md) describes but the spec and runner do not do yet, and the known limits of what is built. The [roadmap](./roadmap.md) says what comes next. A [proposal for Draft 0.2](./proposals/0.2-decisions.md) covers the decision brief, the trust dial, and durable resume.
 
 ## Vision ideas that are not built yet
 
