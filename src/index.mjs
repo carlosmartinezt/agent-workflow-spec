@@ -15,5 +15,14 @@ export {
   listRuns,
   pruneRuns,
 } from "./runner.mjs";
-export { getTraceStorePath, listTraceRuns, getRunTrace } from "./trace.mjs";
+export {
+  TRACE_VERSION,
+  getTraceStorePath,
+  listTraceRuns,
+  getRunTrace,
+  exportRunTrace,
+  resolveTraceWebhook,
+  checkTraceWebhookUrl,
+  pushRunTrace,
+} from "./trace.mjs";
 export { evaluateDueWorkflows, parseCron, matchesCron } from "./due.mjs";

@@ -69,6 +69,8 @@ You cannot safely turn up the trust dial if runs disappear into chat history. Ev
 
 Whether a workflow is triggered locally, on a schedule, or by a hosted agent with managed connectors, traces give humans a reliable place to audit what happened, keep usage costs under control, and spot regressions.
 
+Because runners are ephemeral, traces must outlive them. Each run can be exported as a portable **trace document** to a shared store, so history survives the sandbox and a person or team can see every runner's work in one place. That shared view is what makes the trust dial measurable: how often each workflow escalates, fails a gate, or retries, and what it costs.
+
 ---
 
 ## Outcome-Driven Evals
@@ -120,7 +122,7 @@ At the same time, **waking an LLM on a frequent timer just to check whether work
 
 Draft 0.1 intentionally optimizes for simplicity and zero external infrastructure. As adoption grows from single-machine loops to multiplayer setups, several known limitations point to future improvements:
 
-- **Local-first trace storage:** Traces currently default to a local SQLite file (`runs/traces.sqlite`) alongside per-run artifact folders. On ephemeral cloud agent sandboxes, local disk does not persist across runs—so supporting an optional remote trace store (such as hosted SQLite or Postgres over HTTP using the same `runs`, `step_attempts`, and `events` schema) is key for cloud runners, multi-machine setups, and multiplayer visibility.
+- **Trace export delivery:** Traces default to a local SQLite file (`runs/traces.sqlite`). Remote trace export sends each run as a complete trace document over an HTTPS webhook, so cloud, multi-machine, and multiplayer setups can share one store. Delivery is best effort with no durable outbox: if every export fails before an ephemeral runner shuts down, that run's trace is lost. Exports carry trace data only, not artifacts.
 - **Automatic artifact archiving:** Local artifact folders can be cleaned manually with `prune` (preserving trace history in SQLite), while automatic retention policies and optional remote object storage for long-lived artifacts remain future work.
 - **Single-step replay:** Runs currently start from step 1. A first-class step replay capability would let authors iterate on a downstream step against saved artifacts from a previous run without re-fetching inputs or re-running earlier model steps.
 - **Host dependency for zero-token scheduling and hooks:** Because the runner has no built-in daemon, sustainable high-frequency event monitoring (such as checking incoming mail or webhooks every minute at zero token cost) depends on a host that can run deterministic checks before waking an LLM—whereas pure LLM-scheduled platforms pay a wakeup cost on every poll and are best kept to coarse cadences or self-scheduled workflow times.

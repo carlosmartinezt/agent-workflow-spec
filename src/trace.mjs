@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const SCHEMA_SQL = `
@@ -498,4 +498,168 @@ export function getRunTrace(config = {}, runId) {
     },
     { create: false },
   );
+}
+
+// ---------------------------------------------------------------------------
+// Remote trace export (SPEC.md "Remote trace export", trace.schema.json)
+// ---------------------------------------------------------------------------
+
+export const TRACE_VERSION = "0.1";
+const DEFAULT_TRACE_TOKEN_ENV = "AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN";
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Resolve the optional trace webhook from config.json or the environment.
+ *   - config.traceWebhook = "https://.../traces"
+ *   - config.traceWebhook = { url, tokenEnv?, timeoutMs? }
+ *   - config.traceWebhook = false disables export (an explicit override URL still works)
+ *   - AGENT_WORKFLOW_TRACE_WEBHOOK_URL supplies the URL when config does not.
+ * The bearer token is read from the environment variable named by tokenEnv
+ * (default AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN). Tokens never live in config.json.
+ */
+export function resolveTraceWebhook(config = {}, overrides = {}) {
+  const setting = config?.traceWebhook;
+  const raw = typeof setting === "string" ? { url: setting } : setting && typeof setting === "object" ? setting : {};
+  const configured = setting === false ? "" : (raw.url ?? process.env.AGENT_WORKFLOW_TRACE_WEBHOOK_URL ?? "");
+  const url = String(overrides.url ?? configured).trim();
+  if (!url) return null;
+
+  const tokenEnv = raw.tokenEnv ?? DEFAULT_TRACE_TOKEN_ENV;
+  const token = String(overrides.token ?? process.env[tokenEnv] ?? "").trim() || null;
+  const timeoutRaw = Number(overrides.timeoutMs ?? raw.timeoutMs);
+  const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? Math.max(500, timeoutRaw) : 5000;
+  return { url, tokenEnv, token, timeoutMs };
+}
+
+/** Exports must use HTTPS. Plain HTTP is allowed only for localhost receivers. */
+export function checkTraceWebhookUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, reason: `invalid URL: ${url}` };
+  }
+  if (parsed.protocol === "https:") return { ok: true };
+  if (parsed.protocol === "http:" && LOCAL_HOSTS.has(parsed.hostname)) return { ok: true };
+  return { ok: false, reason: `must use https (http is allowed only for localhost): ${parsed.origin}` };
+}
+
+function resolveTraceProject(config = {}, overrides = {}) {
+  const value = overrides.project ?? process.env.AGENT_WORKFLOW_PROJECT ?? config?.project ?? "";
+  return String(value).trim() || null;
+}
+
+function portableArtifactPath(config, artifactPath) {
+  if (!artifactPath) return null;
+  if (!isAbsolute(artifactPath)) return artifactPath;
+  const rel = relative(resolve(config?.runsDir ?? "runs"), artifactPath);
+  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel.split(sep).join("/") : basename(artifactPath);
+}
+
+/**
+ * Build the portable trace document for one run: a complete snapshot of the
+ * run, its step attempts, and its events, using the trace store field names.
+ * Returns null when the run is not in the local trace store.
+ */
+export function exportRunTrace(config = {}, runId, options = {}) {
+  const trace = getRunTrace(config, runId);
+  if (!trace) return null;
+  const { run, steps, events } = trace;
+  return {
+    trace_version: TRACE_VERSION,
+    project: resolveTraceProject(config, options),
+    run: {
+      run_id: run.runId,
+      workflow: run.workflow,
+      status: run.status,
+      dry_run: run.dryRun,
+      trigger: run.trigger,
+      runner: run.runner ?? null,
+      git_sha: run.gitSha ?? null,
+      started_at: run.startedAt,
+      updated_at: run.updatedAt,
+      ended_at: run.endedAt ?? null,
+      duration_ms: run.durationMs,
+      error: run.error ?? null,
+    },
+    step_attempts: steps.map((s) => ({
+      step_id: s.stepId,
+      kind: s.kind,
+      attempt: s.attempt,
+      status: s.status,
+      started_at: s.startedAt,
+      ended_at: s.endedAt ?? null,
+      duration_ms: s.durationMs,
+      summary: s.summary ?? null,
+      artifact_path: portableArtifactPath(config, s.artifactPath),
+      model: s.model,
+      input_chars: s.inputChars,
+      output_chars: s.outputChars,
+      estimated_tokens: s.estimatedTokens,
+      input_tokens: s.inputTokens,
+      output_tokens: s.outputTokens,
+      cost_usd: s.costUsd,
+    })),
+    events: events.map((e) => ({
+      step_id: e.stepId ?? null,
+      event_type: e.eventType,
+      timestamp: e.timestamp,
+      detail: e.detail ?? null,
+    })),
+  };
+}
+
+const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+const RETRYABLE_STATUS = (status) => status === 429 || status >= 500;
+
+/**
+ * Send a run's trace document to the configured trace webhook.
+ * Best effort: never throws, retries once on network errors, 429, or 5xx,
+ * and prints a warning (unless silent) so a failed export never changes the run outcome.
+ */
+export async function pushRunTrace(config = {}, runId, options = {}) {
+  const webhook = resolveTraceWebhook(config, options);
+  if (!webhook) return { pushed: false, skipped: true, reason: "unconfigured", runId };
+
+  const warn = (message) => {
+    if (!options.silent) console.error(`WARN  trace export failed for ${runId} (${message})`);
+  };
+
+  const urlCheck = checkTraceWebhookUrl(webhook.url);
+  if (!urlCheck.ok) {
+    warn(`traceWebhook ${urlCheck.reason}`);
+    return { pushed: false, status: null, error: `traceWebhook ${urlCheck.reason}`, runId };
+  }
+
+  const doc = exportRunTrace(config, runId, options);
+  if (!doc) return { pushed: false, skipped: false, reason: "not_found", runId };
+
+  const headers = { "Content-Type": "application/json" };
+  if (webhook.token) headers.Authorization = `Bearer ${webhook.token}`;
+  const body = JSON.stringify(doc);
+
+  let lastError = null;
+  let lastStatus = null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const res = await fetch(webhook.url, {
+        method: "POST",
+        headers,
+        body,
+        signal: AbortSignal.timeout(webhook.timeoutMs),
+      });
+      if (res.ok) return { pushed: true, status: res.status, runId };
+      const text = await res.text().catch(() => "");
+      lastStatus = res.status;
+      lastError = `HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`;
+      if (!RETRYABLE_STATUS(res.status)) break;
+    } catch (err) {
+      lastStatus = null;
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+    if (attempt < 2) await sleep(250);
+  }
+
+  warn(lastError);
+  return { pushed: false, status: lastStatus, error: lastError, runId };
 }

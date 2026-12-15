@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
@@ -11,12 +13,19 @@ import {
   getTraceStorePath,
   listTraceRuns,
   pruneRuns,
+  TRACE_VERSION,
+  checkTraceWebhookUrl,
+  exportRunTrace,
+  pushRunTrace,
   recordHumanInput,
   resolveEscalation,
+  resolveTraceWebhook,
   runDoctor,
   startRun,
   verifyLlmGate,
 } from "../src/index.mjs";
+
+const execFileAsync = promisify(execFile);
 
 test("SQLite trace store records runs, step attempts, durations, and gate retries", async (t) => {
   const runsDir = mkdtempSync(join(tmpdir(), "agent-workflow-trace-"));
@@ -449,4 +458,203 @@ test("trace records automatic LLM size estimates and optional exact usage/cost t
   const runsText = call("runs").stdout;
   assert.match(runsText, /llm=2/);
   assert.match(runsText, /\$0\.0025/);
+});
+
+const traceSchema = JSON.parse(readFileSync(new URL("../trace.schema.json", import.meta.url), "utf8"));
+
+/** Check a trace document against trace.schema.json's required and declared keys. */
+function assertMatchesTraceSchema(doc) {
+  const assertKeys = (obj, schema, where) => {
+    for (const key of schema.required ?? []) assert.ok(key in obj, `${where} missing required ${key}`);
+    for (const key of Object.keys(obj)) assert.ok(key in schema.properties, `${where} has undeclared ${key}`);
+  };
+  assertKeys(doc, traceSchema, "document");
+  assert.equal(doc.trace_version, traceSchema.properties.trace_version.const);
+  assertKeys(doc.run, traceSchema.properties.run, "run");
+  for (const s of doc.step_attempts) assertKeys(s, traceSchema.properties.step_attempts.items, "step_attempt");
+  for (const e of doc.events) assertKeys(e, traceSchema.properties.events.items, "event");
+}
+
+async function startTraceReceiver(t, respond = () => 201) {
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      received.push({ url: req.url, auth: req.headers.authorization ?? null, doc: JSON.parse(body) });
+      res.writeHead(respond(received.length), { "Content-Type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => server.close());
+  return { received, url: `http://127.0.0.1:${server.address().port}/ingest` };
+}
+
+test("trace webhook config reads tokens only from the environment and requires https off localhost", (t) => {
+  const saved = process.env.AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN;
+  delete process.env.AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN;
+  t.after(() => {
+    if (saved != null) process.env.AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN = saved;
+  });
+
+  assert.equal(resolveTraceWebhook({}), null);
+  assert.equal(resolveTraceWebhook({ traceWebhook: false }), null);
+  const fromString = resolveTraceWebhook({ traceWebhook: "https://traces.example.com/ingest" });
+  assert.equal(fromString.url, "https://traces.example.com/ingest");
+  assert.equal(fromString.tokenEnv, "AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN");
+  assert.equal(fromString.token, null);
+  assert.equal(resolveTraceWebhook({ traceWebhook: { url: "https://x.test", token: "in-repo" } }).token, null);
+
+  process.env.TEST_TRACE_TOKEN_A = "from-env";
+  t.after(() => delete process.env.TEST_TRACE_TOKEN_A);
+  assert.equal(resolveTraceWebhook({ traceWebhook: { url: "https://x.test", tokenEnv: "TEST_TRACE_TOKEN_A" } }).token, "from-env");
+
+  assert.equal(checkTraceWebhookUrl("https://traces.example.com/ingest").ok, true);
+  assert.equal(checkTraceWebhookUrl("http://localhost:8080/ingest").ok, true);
+  assert.equal(checkTraceWebhookUrl("http://127.0.0.1:8080/ingest").ok, true);
+  assert.equal(checkTraceWebhookUrl("http://traces.example.com/ingest").ok, false);
+  assert.equal(checkTraceWebhookUrl("not a url").ok, false);
+});
+
+test("runner exports a complete trace document at every handoff and fails softly", async (t) => {
+  const { received, url } = await startTraceReceiver(t);
+  const runsDir = mkdtempSync(join(tmpdir(), "agent-workflow-export-"));
+  t.after(() => rmSync(runsDir, { recursive: true, force: true }));
+  process.env.TEST_TRACE_TOKEN_B = "secret-xyz";
+  t.after(() => delete process.env.TEST_TRACE_TOKEN_B);
+
+  const config = {
+    runsDir,
+    project: "customer-signals",
+    traceWebhook: { url, tokenEnv: "TEST_TRACE_TOKEN_B" },
+  };
+  const wf = {
+    name: "signal-check",
+    steps: [
+      {
+        id: "poll",
+        outputFile: "signals.json",
+        async run(ctx) {
+          ctx.writeArtifact("signals.json", { items: ["a"] });
+          return { status: "pass", summary: "Checked signals", evidence: [] };
+        },
+      },
+      { id: "rank", prompt: "rank.md", inputFile: "signals.json", outputFile: "ranked.json", requiredFields: ["top"] },
+    ],
+  };
+
+  const manifest = startRun(wf, false, config);
+  await advanceRun(wf, manifest.runId, config);
+
+  // Handoff 1: the prompt step. The receiver already sees the run in flight.
+  assert.equal(received.length, 1);
+  const first = received[0];
+  assert.equal(first.url, "/ingest");
+  assert.equal(first.auth, "Bearer secret-xyz");
+  assertMatchesTraceSchema(first.doc);
+  assert.equal(first.doc.trace_version, TRACE_VERSION);
+  assert.equal(first.doc.project, "customer-signals");
+  assert.equal(first.doc.run.run_id, manifest.runId);
+  assert.equal(first.doc.run.status, "waiting_for_llm");
+  assert.equal(first.doc.run.dry_run, false);
+  assert.deepEqual(first.doc.step_attempts.map((s) => [s.step_id, s.kind, s.status]), [
+    ["poll", "code", "pass"],
+    ["rank", "llm", "waiting_for_llm"],
+  ]);
+  assert.equal(first.doc.step_attempts[0].artifact_path, `${manifest.runId}/signals.json`);
+
+  // Handoff 2: a failed gate is exported too.
+  const exitCodeBefore = process.exitCode;
+  await verifyLlmGate(wf, "rank", manifest.runId, config);
+  process.exitCode = exitCodeBefore;
+  assert.equal(received.length, 2);
+  assert.ok(received[1].doc.events.some((e) => e.event_type === "gate.failed" && Array.isArray(e.detail.checks)));
+
+  // Handoff 3: the finished run. Each document is a complete snapshot.
+  writeFileSync(join(runsDir, manifest.runId, "ranked.json"), JSON.stringify({ top: "a" }));
+  const done = await verifyLlmGate(wf, "rank", manifest.runId, config);
+  assert.equal(done.status, "done");
+  assert.equal(received.length, 3);
+  const last = received[2].doc;
+  assertMatchesTraceSchema(last);
+  assert.equal(last.run.status, "done");
+  assert.ok(last.run.ended_at);
+  assert.equal(last.step_attempts.filter((s) => s.step_id === "rank").length, 2);
+  assert.equal(last.events[0].event_type, "run.started");
+  assert.equal(last.events.at(-1).event_type, "run.done");
+  assert.deepEqual(last, exportRunTrace(config, manifest.runId));
+
+  // An unreachable receiver never changes the run outcome.
+  const badConfig = { runsDir, traceWebhook: { url: "http://127.0.0.1:1/ingest", timeoutMs: 500 } };
+  const codeOnly = { name: "noop-check", steps: [wf.steps[0]] };
+  const m2 = startRun(codeOnly, true, badConfig);
+  assert.equal((await advanceRun(codeOnly, m2.runId, badConfig)).status, "done");
+
+  // A plain-http remote URL is refused before any data is sent.
+  const insecure = await pushRunTrace({ runsDir, traceWebhook: "http://traces.example.com/ingest" }, m2.runId, { silent: true });
+  assert.equal(insecure.pushed, false);
+  assert.match(insecure.error, /https/);
+
+  // Resending later works and replaces by run_id on the receiver side.
+  const resend = await pushRunTrace(config, m2.runId, { silent: true });
+  assert.equal(resend.pushed, true);
+  assert.equal(received.at(-1).doc.run.run_id, m2.runId);
+});
+
+test("trace export retries once on a 5xx response", async (t) => {
+  const { received, url } = await startTraceReceiver(t, (n) => (n === 1 ? 503 : 201));
+  const runsDir = mkdtempSync(join(tmpdir(), "agent-workflow-retry-"));
+  t.after(() => rmSync(runsDir, { recursive: true, force: true }));
+  const config = { runsDir, traceStore: { path: join(runsDir, "t.sqlite") } };
+  const wf = { name: "one", steps: [{ id: "s1", async run() { return { status: "pass", summary: "ok", evidence: [] }; } }] };
+  const m = startRun(wf, true, config);
+  await advanceRun(wf, m.runId, config);
+
+  const result = await pushRunTrace({ ...config, traceWebhook: url }, m.runId, { silent: true });
+  assert.equal(result.pushed, true);
+  assert.equal(received.length, 2);
+});
+
+test("CLI exports trace documents, backfills with push-trace, and doctor checks the webhook", async (t) => {
+  const { received, url } = await startTraceReceiver(t);
+  const cwd = mkdtempSync(join(tmpdir(), "agent-workflow-push-cli-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "workflows"));
+  writeFileSync(
+    join(cwd, "workflows", "echo.mjs"),
+    `export default { name: "echo", steps: [{ id: "s1", async run() { return { status: "pass", summary: "ok", evidence: [] }; } }] };\n`,
+  );
+
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const call = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+
+  assert.equal(call("start", "echo", "--dry").status, 0);
+  assert.equal(call("start", "echo", "--dry").status, 0);
+  const [latest] = JSON.parse(call("runs", "--json").stdout);
+
+  const exported = call("trace", latest.runId, "--export", "--project", "Automations at work");
+  assert.equal(exported.status, 0, exported.stderr);
+  const doc = JSON.parse(exported.stdout);
+  assertMatchesTraceSchema(doc);
+  assert.equal(doc.project, "Automations at work");
+  assert.equal(doc.run.run_id, latest.runId);
+
+  const pushAll = await execFileAsync(
+    process.execPath,
+    [cli, "push-trace", "--all", "--url", url, "--project", "Automations at work", "--json"],
+    { cwd, encoding: "utf8" },
+  );
+  const results = JSON.parse(pushAll.stdout);
+  assert.equal(results.length, 2);
+  assert.equal(results.every((r) => r.pushed), true);
+  assert.equal(received.length, 2);
+  assert.equal(received[0].doc.project, "Automations at work");
+
+  writeFileSync(join(cwd, "config.json"), JSON.stringify({ project: "p", traceWebhook: "http://traces.example.com/x" }));
+  const doctor = call("doctor");
+  assert.notEqual(doctor.status, 0);
+  assert.match(doctor.stdout, /FAIL\s+trace_webhook: traceWebhook must use https/);
 });

@@ -4,7 +4,10 @@ import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { checkCommand, checkJsonFields, combineGates, evaluateDeclarativeGates } from "./gate.mjs";
 import {
+  checkTraceWebhookUrl,
   detectGitSha,
+  pushRunTrace,
+  resolveTraceWebhook,
   traceEvent,
   traceRunStarted,
   traceRunUpdated,
@@ -303,6 +306,18 @@ export function runDoctor(workflows, config = loadConfig()) {
 
   checks.push(checkCommand("git_available", "git", ["--version"]));
 
+  const webhook = resolveTraceWebhook(config);
+  if (webhook) {
+    const urlCheck = checkTraceWebhookUrl(webhook.url);
+    checks.push({
+      name: "trace_webhook",
+      passed: urlCheck.ok,
+      detail: urlCheck.ok
+        ? `Exporting traces to ${new URL(webhook.url).origin}${webhook.token ? "" : ` (no token in ${webhook.tokenEnv})`}`
+        : `traceWebhook ${urlCheck.reason}`,
+    });
+  }
+
   const runsDirPath = resolve(config.runsDir ?? "runs");
   if (existsSync(runsDirPath)) {
     const strayDirs = readdirSync(runsDirPath)
@@ -455,6 +470,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
         detail: { promptFile: promptPath ? relative(resolve("."), promptPath) : null, inputChars },
       });
       traceRunUpdated(config, manifest);
+      await pushRunTrace(config, manifest.runId);
       console.log(
         JSON.stringify(
           {
@@ -516,6 +532,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
         detail: { step: step.id, error: message },
       });
       traceRunUpdated(config, manifest, { endedAt, error: message });
+      await pushRunTrace(config, manifest.runId);
       throw error;
     }
 
@@ -546,6 +563,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
         },
       });
       traceRunUpdated(config, manifest);
+      await pushRunTrace(config, manifest.runId);
       console.log(
         JSON.stringify(
           {
@@ -601,6 +619,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
         detail: { step: step.id, summary: envelope.summary },
       });
       traceRunUpdated(config, manifest, { endedAt: envelope.timestamp, error: envelope.summary });
+      await pushRunTrace(config, manifest.runId);
       console.error(JSON.stringify({ action: "STEP_FAILED", runId: manifest.runId, step: step.id, envelope }, null, 2));
       process.exitCode = 1;
       return manifest;
@@ -647,6 +666,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
     timestamp: endedAt,
     detail: { completedSteps: manifest.completedSteps },
   });
+  await pushRunTrace(config, manifest.runId);
   console.log(
     JSON.stringify(
       { action: "WORKFLOW_DONE", runId: manifest.runId, workflow: wf.name, completedSteps: manifest.completedSteps },
@@ -699,6 +719,7 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
       detail: { checks },
     });
     traceRunUpdated(config, manifest);
+    await pushRunTrace(config, manifest.runId);
     console.error(JSON.stringify({ action: "GATE_FAILED", runId, step: stepId, checks }, null, 2));
     process.exitCode = 1;
     return manifest;
@@ -750,6 +771,7 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
       },
     });
     traceRunUpdated(config, manifest);
+    await pushRunTrace(config, manifest.runId);
     console.log(
       JSON.stringify(
         {

@@ -43,6 +43,75 @@ export interface TraceStoreConfig {
   path?: string;
 }
 
+/** Remote trace export target. The bearer token is read from the env var named by tokenEnv, never from config. */
+export interface TraceWebhookConfig {
+  url: string;
+  /** Env var holding the bearer token. Default: AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN. */
+  tokenEnv?: string;
+  timeoutMs?: number;
+}
+
+export interface PushTraceOptions {
+  url?: string;
+  project?: string;
+  token?: string;
+  timeoutMs?: number;
+  silent?: boolean;
+}
+
+export interface PushTraceResult {
+  pushed: boolean;
+  skipped?: boolean;
+  reason?: string;
+  status?: number | null;
+  runId?: string;
+  error?: string;
+}
+
+/** Portable trace document (trace.schema.json). Field names match the trace store. */
+export interface TraceDocument {
+  trace_version: "0.1";
+  project: string | null;
+  run: {
+    run_id: string;
+    workflow: string;
+    status: string;
+    dry_run: boolean;
+    trigger: "manual" | "scheduled" | "event";
+    runner: string | null;
+    git_sha: string | null;
+    started_at: string;
+    updated_at: string;
+    ended_at: string | null;
+    duration_ms: number | null;
+    error: string | null;
+  };
+  step_attempts: Array<{
+    step_id: string;
+    kind: "code" | "llm";
+    attempt: number;
+    status: string;
+    started_at: string;
+    ended_at: string | null;
+    duration_ms: number | null;
+    summary: string | null;
+    artifact_path: string | null;
+    model: string | null;
+    input_chars: number | null;
+    output_chars: number | null;
+    estimated_tokens: number | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    cost_usd: number | null;
+  }>;
+  events: Array<{
+    step_id: string | null;
+    event_type: string;
+    timestamp: string;
+    detail: unknown;
+  }>;
+}
+
 export interface TriggerDef {
   type: "manual" | "schedule" | "event";
   cron?: string;
@@ -71,6 +140,7 @@ export interface WorkflowConfig {
   usage?: StepUsage;
   escalation?: EscalationConfig;
   traceStore?: TraceStoreConfig | string | false;
+  traceWebhook?: TraceWebhookConfig | string | false;
   scope?: {
     allowed?: string[];
     protected?: string[];
@@ -266,5 +336,13 @@ export interface DueResult {
 export function getTraceStorePath(config?: WorkflowConfig): string | null;
 export function listTraceRuns(config?: WorkflowConfig, options?: { workflow?: string; limit?: number }): TraceRun[];
 export function getRunTrace(config?: WorkflowConfig, runId?: string): RunTrace | null;
+export const TRACE_VERSION: "0.1";
+export function exportRunTrace(config?: WorkflowConfig, runId?: string, options?: { project?: string }): TraceDocument | null;
+export function resolveTraceWebhook(
+  config?: WorkflowConfig,
+  overrides?: PushTraceOptions,
+): { url: string; tokenEnv: string; token: string | null; timeoutMs: number } | null;
+export function checkTraceWebhookUrl(url: string): { ok: boolean; reason?: string };
+export function pushRunTrace(config?: WorkflowConfig, runId?: string, options?: PushTraceOptions): Promise<PushTraceResult>;
 export function evaluateDueWorkflows(workflows: Record<string, WorkflowDef>, options?: DueOptions): DueResult;
 export function matchesCron(cronOrExpr: string | object, date: Date, timeZone?: string): boolean;

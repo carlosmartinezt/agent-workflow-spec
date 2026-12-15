@@ -20,6 +20,7 @@
     "SPEC.md",
     "AUTHORING.md",
     "workflow.schema.json",
+    "trace.schema.json",
     "README.md"
   ],
   "engines": {

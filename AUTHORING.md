@@ -18,7 +18,9 @@ and email it to us.”
    new. Do not depend on local `runs/` files from earlier runs; derive
    watermarks and deduplication from external systems of record (Slack, GitHub,
    Notion, email). Use `mode: poll` when webhooks are unavailable, and exit
-   silently as `noop` when nothing new clears the bar.
+   silently as `noop` when nothing new clears the bar. If the runner is
+   ephemeral and the user wants run history, set a trace webhook in repo config
+   and keep its token in the host's secrets.
 5. Preview the workflow with sample input. Show the user the proposed output
    and destinations. Report any missing connection accurately.
 
