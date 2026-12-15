@@ -1,6 +1,8 @@
 # Agent Workflow Specification
 
-Draft 0.1 defines how an agent finds and follows workflows in a repository.
+This is the format part of [Agent Workflow](./README.md). Draft 0.1 defines how
+an agent finds and follows workflows in a repository. The `agent-workflow` CLI
+in this repository is the reference runner for it.
 The [JSON Schema](./workflow.schema.json) checks the structure of a parsed YAML document. Directory names, unique step IDs, and file references require separate checks.
 
 ## Workflow files
