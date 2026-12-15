@@ -159,6 +159,8 @@ const qs = (filters, change) => {
 };
 
 const CSS = `
+@font-face{font-family:"Replit Diatype";src:url(https://cdn.replit.com/fonts/ReplitDiatypeVariable.woff2) format("woff2");font-weight:200 1000;font-display:swap}
+@font-face{font-family:"Replit Diatype Mono";src:url(https://cdn.replit.com/fonts/ReplitDiatypeMonoVariable.woff2) format("woff2");font-weight:200 1000;font-display:swap}
 :root{--bg:#fff;--fg:#181818;--mute:#767270;--line:#EDEDEC;--card:#EDEDEC;--accent:#FF3C00;--ok:#1F9D55;--bad:#D92D20}
 @media(prefers-color-scheme:dark){:root{--bg:#181818;--fg:#EDEDEC;--mute:#9a9694;--line:#2c2c2c;--card:#262626}}
 *{box-sizing:border-box}body{margin:0 auto;max-width:1200px;padding:28px 20px 60px;background:var(--bg);color:var(--fg);font:14px/1.3 "Replit Diatype",ui-sans-serif,system-ui,sans-serif;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
