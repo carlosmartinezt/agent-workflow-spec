@@ -16,6 +16,7 @@ import {
 } from "./runner.mjs";
 import { exportRunTrace, getRunTrace, listTraceRuns, pushRunTrace } from "./trace.mjs";
 import { evaluateDueWorkflows } from "./due.mjs";
+import { createViewerServer, openViewerStore } from "./viewer.mjs";
 
 const STARTER_AGENTS_MD = `# Agent Workflow Loop
 
@@ -78,6 +79,7 @@ const valuedFlags = new Set([
   "--window-minutes",
   "--url",
   "--project",
+  "--port",
 ]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
@@ -141,7 +143,8 @@ function usage() {
   agent-workflow runs   [--workflow <name>] [--limit <n>] [--json]  List recorded runs from the trace database
   agent-workflow trace  <runId> [--json|--export]  Show step attempts, durations, and events for a run (--export prints the portable trace document)
   agent-workflow push-trace [runId] [--all] [--url <url>] [--project <name>] [--json]  Send trace document(s) to the configured traceWebhook
-  agent-workflow prune  [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]  Remove old finished run folders while keeping traces.sqlite`);
+  agent-workflow prune  [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]  Remove old finished run folders while keeping traces.sqlite
+  agent-workflow serve  [--port <n>]               Run the trace viewer and receiver (POST /ingest). Uses DATABASE_URL (Postgres) or runs/viewer.sqlite`);
   process.exit(2);
 }
 
@@ -160,6 +163,21 @@ if (cmd === "init") {
 }
 
 const config = loadConfig();
+
+if (cmd === "serve") {
+  const port = Number(flagValue("--port") ?? process.env.PORT ?? 3000);
+  const token = process.env.AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN?.trim() || null;
+  const store = await openViewerStore({
+    databaseUrl: process.env.DATABASE_URL,
+    sqlitePath: join(config.runsDir ?? "runs", "viewer.sqlite"),
+  });
+  createViewerServer({ store, token }).listen(port, "0.0.0.0", () => {
+    console.log(`Trace viewer on http://localhost:${port} (${process.env.DATABASE_URL ? "Postgres" : "SQLite"})`);
+    console.log(token ? "POST /ingest requires the bearer token." : "POST /ingest is open. Set AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN to require a token.");
+  });
+  await new Promise(() => {}); // keep serving
+}
+
 const workflows = await loadWorkflows(workflowsDirOverride ?? config.workflowsDir);
 
 if (cmd === "doctor") {

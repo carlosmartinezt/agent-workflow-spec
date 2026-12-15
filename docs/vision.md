@@ -69,7 +69,7 @@ You cannot safely turn up the trust dial if runs disappear into chat history. Ev
 
 Whether a workflow is triggered locally, on a schedule, or by a hosted agent with managed connectors, traces give humans a reliable place to audit what happened, keep usage costs under control, and spot regressions.
 
-Because runners are ephemeral, traces must outlive them. Each run can be exported as a portable **trace document** to a shared store, so history survives the sandbox and a person or team can see every runner's work in one place. That shared view is what makes the trust dial measurable: how often each workflow escalates, fails a gate, or retries, and what it costs.
+Because runners are ephemeral, traces must outlive them. Each run can be exported as a portable **trace document** to a shared store, so history survives the sandbox and a person or team can see every runner's work in one place. That shared view is what makes the trust dial measurable: how often each workflow escalates, fails a gate, or retries, and what it costs. The package ships a minimal viewer, so any person or team can host that view without extra tooling.
 
 ---
 

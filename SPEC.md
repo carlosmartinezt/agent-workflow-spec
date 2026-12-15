@@ -202,6 +202,8 @@ runner then sends each run's trace there as a **trace document**.
   variable name, never committed. Send documents over HTTPS, and only to a
   private store when steps process personal or confidential data, since
   summaries, errors, and event details can contain it.
+- **Reference receiver:** `agent-workflow serve` is a minimal receiver and
+  viewer that follows these rules. Any store that follows them works.
 
 ## Relationship to Open Factory
 
