@@ -1,6 +1,6 @@
 {
   "name": "agent-workflow-spec",
-  "version": "1.1.0",
+  "version": "0.1.0",
   "type": "module",
   "description": "Zero-dependency deterministic + LLM workflow runner and contract library for coding agents (no LLM API keys).",
   "exports": {
@@ -21,7 +21,8 @@
     "AUTHORING.md",
     "workflow.schema.json",
     "trace.schema.json",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22.18.0"
