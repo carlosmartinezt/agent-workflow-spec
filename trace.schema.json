@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent Workflow Trace Document 0.1",
+  "description": "A complete snapshot of one run's trace, as sent by remote trace export. Field names match the trace store entities in SPEC.md.",
+  "type": "object",
+  "required": ["trace_version", "run", "step_attempts", "events"],
+  "properties": {
+    "trace_version": { "const": "0.1" },
+    "project": {
+      "type": ["string", "null"],
+      "description": "Label for the repository or routine that produced the run, so one store can hold traces from many runners."
+    },
+    "run": {
+      "type": "object",
+      "required": ["run_id", "workflow", "status", "trigger", "started_at"],
+      "properties": {
+        "run_id": { "type": "string", "minLength": 1 },
+        "workflow": { "type": "string", "minLength": 1 },
+        "status": {
+          "type": "string",
+          "description": "For example running, waiting_for_llm, needs_input, done, or failed."
+        },
+        "dry_run": { "type": "boolean" },
+        "trigger": { "enum": ["manual", "scheduled", "event"] },
+        "runner": { "type": ["string", "null"] },
+        "git_sha": { "type": ["string", "null"] },
+        "started_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "ended_at": { "type": ["string", "null"], "format": "date-time" },
+        "duration_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "step_attempts": {
+      "type": "array",
+      "description": "One entry per execution attempt, in the order attempts started. Retries are separate entries.",
+      "items": {
+        "type": "object",
+        "required": ["step_id", "kind", "attempt", "status", "started_at"],
+        "properties": {
+          "step_id": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["code", "llm"] },
+          "attempt": { "type": "integer", "minimum": 1 },
+          "status": {
+            "type": "string",
+            "description": "For example running, waiting_for_llm, pass, fail, or needs_input."
+          },
+          "started_at": { "type": "string", "format": "date-time" },
+          "ended_at": { "type": ["string", "null"], "format": "date-time" },
+          "duration_ms": { "type": ["integer", "null"], "minimum": 0 },
+          "summary": { "type": ["string", "null"] },
+          "artifact_path": {
+            "type": ["string", "null"],
+            "description": "Path relative to the runs directory. A reference only: artifacts are not exported."
+          },
+          "model": { "type": ["string", "null"] },
+          "input_chars": { "type": ["integer", "null"], "minimum": 0 },
+          "output_chars": { "type": ["integer", "null"], "minimum": 0 },
+          "estimated_tokens": { "type": ["integer", "null"], "minimum": 0 },
+          "input_tokens": { "type": ["number", "null"], "minimum": 0 },
+          "output_tokens": { "type": ["number", "null"], "minimum": 0 },
+          "cost_usd": { "type": ["number", "null"], "minimum": 0 }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "Append-only timeline in recorded order.",
+      "items": {
+        "type": "object",
+        "required": ["event_type", "timestamp"],
+        "properties": {
+          "step_id": { "type": ["string", "null"] },
+          "event_type": {
+            "type": "string",
+            "description": "For example run.started, step.started, step.completed, step.failed, gate.passed, gate.failed, step.needs_input, escalation.sent, human.input, run.done, or run.failed."
+          },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "detail": { "description": "JSON value stored as detail_json in the trace store." }
+        }
+      }
+    }
+  }
+}

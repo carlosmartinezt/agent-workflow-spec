@@ -14,7 +14,7 @@ import {
   stepKind,
   verifyLlmGate,
 } from "./runner.mjs";
-import { getRunTrace, listTraceRuns, pushRunTrace } from "./trace.mjs";
+import { exportRunTrace, getRunTrace, listTraceRuns, pushRunTrace } from "./trace.mjs";
 import { evaluateDueWorkflows } from "./due.mjs";
 
 const STARTER_AGENTS_MD = `# Agent Workflow Loop
@@ -28,6 +28,7 @@ You are the runtime for this repository. Code owns deterministic steps, gates, a
 - Keep this repo as the single source of truth: host trigger scripts should read schedules and config from this repo at runtime instead of hardcoding them.
 - On a scheduled heartbeat tick (for example, one hourly routine for the whole repo), run \`npx agent-workflow due --json\` to see which workflows are due by schedule or \`mode: poll\` event trigger, and start only those workflows.
 - If a triggered run checks its sources and finds nothing new or nothing clearing the bar, exit silently as a \`noop\` without notifying the user.
+- Local \`runs/traces.sqlite\` disappears with an ephemeral runner. If \`config.json\` sets \`traceWebhook\`, the runner exports each run's trace automatically; never put the webhook token in the repo.
 
 ## How to run
 1. Run \`npx agent-workflow doctor\` first. Stop if any check fails.
@@ -54,6 +55,7 @@ const dryRun = args.includes("--dry");
 const jsonOutput = args.includes("--json");
 const strayFlag = args.includes("--stray");
 const allFlag = args.includes("--all");
+const exportFlag = args.includes("--export");
 
 function flagValue(name) {
   const idx = args.indexOf(name);
@@ -75,7 +77,7 @@ const valuedFlags = new Set([
   "--now",
   "--window-minutes",
   "--url",
-  "--routine",
+  "--project",
 ]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
@@ -92,7 +94,7 @@ const costUsdRaw = flagValue("--cost-usd");
 const nowFlag = flagValue("--now");
 const windowMinutesRaw = flagValue("--window-minutes");
 const urlFlag = flagValue("--url");
-const routineFlag = flagValue("--routine");
+const projectFlag = flagValue("--project");
 
 function parseNonNegNumber(raw, flagName) {
   if (raw == null) return undefined;
@@ -137,8 +139,8 @@ function usage() {
   agent-workflow gate   <stepId> <runId>           Verify an LLM step's output artifact and continue
   agent-workflow status [runId]                    Show status of one run or list recent runs
   agent-workflow runs   [--workflow <name>] [--limit <n>] [--json]  List recorded runs from the trace database
-  agent-workflow trace  <runId> [--json]           Show step attempts, durations, and events for a run
-  agent-workflow push-trace [runId] [--all] [--url <url>] [--routine <name>] [--json]  Push recorded trace(s) to the configured traceWebhook
+  agent-workflow trace  <runId> [--json|--export]  Show step attempts, durations, and events for a run (--export prints the portable trace document)
+  agent-workflow push-trace [runId] [--all] [--url <url>] [--project <name>] [--json]  Send trace document(s) to the configured traceWebhook
   agent-workflow prune  [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]  Remove old finished run folders while keeping traces.sqlite`);
   process.exit(2);
 }
@@ -304,7 +306,9 @@ if (cmd === "trace") {
     console.error(`Trace not found for run "${arg1}".`);
     process.exit(1);
   }
-  if (jsonOutput) {
+  if (exportFlag) {
+    console.log(JSON.stringify(exportRunTrace(config, arg1, projectFlag ? { project: projectFlag } : {}), null, 2));
+  } else if (jsonOutput) {
     console.log(JSON.stringify(trace, null, 2));
   } else {
     const { run, steps, events } = trace;
@@ -353,7 +357,7 @@ if (cmd === "trace") {
 if (cmd === "push-trace") {
   const pushOpts = {
     ...(urlFlag ? { url: urlFlag } : {}),
-    ...(routineFlag ? { routineName: routineFlag } : {}),
+    ...(projectFlag ? { project: projectFlag } : {}),
     silent: true,
   };
   let targetIds = [];

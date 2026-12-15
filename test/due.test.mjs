@@ -278,7 +278,7 @@ test("CLI `agent-workflow due` prints clean message when no workflows are due", 
   assert.match(res.stdout, /No workflows due/);
 });
 
-test("init AGENTS.md template documents ephemeral dispatcher, zero-token triggers, repo source of truth, agent-workflow due, and noop", (t) => {
+test("init AGENTS.md template documents ephemeral dispatcher, zero-token triggers, repo source of truth, agent-workflow due, noop, and trace export", (t) => {
   const target = mkdtempSync(join(tmpdir(), "agent-workflow-init-due-"));
   t.after(() => rmSync(target, { recursive: true, force: true }));
   const res = spawnSync(process.execPath, [cli, "init", target], { encoding: "utf8" });
@@ -289,4 +289,5 @@ test("init AGENTS.md template documents ephemeral dispatcher, zero-token trigger
   assert.match(agents, /zero-token triggers/i);
   assert.match(agents, /single source of truth/i);
   assert.match(agents, /noop/);
+  assert.match(agents, /traceWebhook/);
 });

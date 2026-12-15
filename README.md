@@ -90,8 +90,8 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow next <runId>` | Resumes an interrupted run or one with a recorded answer. |
 | `npx agent-workflow status [runId]` | Inspects run manifests on disk. |
 | `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `runs/traces.sqlite`. |
-| `npx agent-workflow trace <runId> [--json]` | Prints step attempts, durations, retries, and lifecycle events for a run. |
-| `npx agent-workflow push-trace [runId] [--all] [--url <url>] [--routine <name>]` | Pushes one run (default: latest) or `--all` recent runs from `runs/traces.sqlite` to a remote `traceWebhook` endpoint. |
+| `npx agent-workflow trace <runId> [--json\|--export]` | Prints step attempts, durations, retries, and lifecycle events for a run. `--export` prints the portable trace document. |
+| `npx agent-workflow push-trace [runId] [--all] [--url <url>] [--project <name>]` | Sends the trace document for one run (default: latest) or `--all` recent runs to the trace webhook. |
 | `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `runs/traces.sqlite`. |
 
 ## Ephemeral single-routine dispatcher
@@ -118,20 +118,26 @@ Every run stores bulky step artifacts in `runs/<runId>/` and records structured 
 
 Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`). Hosts or wrappers can optionally pass `--model`, `--input-tokens`, `--output-tokens`, and `--cost-usd` to `gate` (or set `AGENT_WORKFLOW_RUNNER`, `AGENT_WORKFLOW_MODEL`, `AGENT_WORKFLOW_INPUT_TOKENS`, `AGENT_WORKFLOW_OUTPUT_TOKENS`, `AGENT_WORKFLOW_COST_USD`) when exact telemetry is available. Run `npx agent-workflow prune --keep-days 30` (or `--keep <n>` / `--stray`) to clean up old artifact folders without removing trace history from `runs/traces.sqlite`.
 
-To stream traces automatically to an external visualizer or Postgres store (useful for ephemeral runners), configure `traceWebhook` in `config.json` (or set `AGENT_WORKFLOW_TRACE_WEBHOOK_URL`, `AGENT_WORKFLOW_ROUTINE_NAME`, and `AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN`):
+### Remote trace export
+
+Ephemeral runners lose `runs/traces.sqlite` when the sandbox ends. Set `traceWebhook` in `config.json` to send each run's trace to a shared store, such as a dashboard or a Postgres database:
 
 ```json
 {
   "project": "automations-at-work",
   "traceWebhook": {
-    "url": "https://your-visualizer.replit.app/api/ingest",
-    "routineName": "Automations at work",
-    "tokenEnv": "INGEST_TOKEN"
+    "url": "https://traces.example.com/ingest",
+    "tokenEnv": "TRACE_WEBHOOK_TOKEN"
   }
 }
 ```
 
-When configured, the runner pushes the run trace automatically when a run finishes, fails, or pauses for `needs_input` (failing softly with a warning if the endpoint is unreachable). You can also backfill past runs with `npx agent-workflow push-trace --all`.
+- The runner POSTs a [trace document](./trace.schema.json) (`trace_version`, `project`, `run`, `step_attempts`, `events`) each time it hands control back: at a prompt step, a failed gate, a `needs_input` pause, a failed step, and when the run is done.
+- Each document is a complete snapshot. Receivers should replace earlier data for the same `run_id`.
+- The token is read from the env var named by `tokenEnv` (default `AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN`) and sent as `Authorization: Bearer <token>`. Keep it in host secrets, not the repo.
+- `traceWebhook` can also be a plain URL string, or set with `AGENT_WORKFLOW_TRACE_WEBHOOK_URL`. HTTPS is required except for `localhost`. `AGENT_WORKFLOW_PROJECT` overrides `project`.
+- Export is best effort: it retries once, then prints a warning. A failed export never fails the run. Resend with `npx agent-workflow push-trace --all`, or print a document with `npx agent-workflow trace <runId> --export` to send it another way.
+- `npx agent-workflow doctor` checks the webhook URL.
 
 ## Built-in deterministic gates
 

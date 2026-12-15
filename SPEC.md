@@ -87,9 +87,10 @@ without editing the host.
 The agent runner is ephemeral and disposable. Any run must work cleanly from a
 brand-new chat, agent, or sandbox with zero local disk history.
 
-- Local `runs/` files are scratch space for the active run only. External trace
-  or state stores are optional future extensions, not a requirement for
-  correctness.
+- Local `runs/` files are scratch space for the active run only. To keep run
+  history after the runner is gone, a host configures
+  [remote trace export](#remote-trace-export). Correctness must never depend on
+  it.
 - Due checks, watermarks, and deduplication must derive from external systems
   of record (such as Slack history, GitHub issues or pull requests, Notion
   pages, or sent email) rather than local state files.
@@ -142,8 +143,9 @@ Runners separate bulky step **artifacts** from structured **traces**:
 - **Traces** record queryable execution history across runs in a database.
   The default local store is a SQLite database at `runs/traces.sqlite`
   (gitignored with `runs/`). Hosts running across multiple machines or cloud
-  runners may configure a remote database (such as hosted SQLite or Postgres)
-  using the same relational model.
+  runners may keep a remote copy in a database (such as hosted SQLite or
+  Postgres) using the same relational model, filled by
+  [remote trace export](#remote-trace-export).
 - **Runner ownership:** `runs/` is owned by the runner. Agents must not create
   ad-hoc directories inside `runs/`. Throwaway development previews or scratch
   experiments belong in temporary storage outside `runs/`, and verified
@@ -168,6 +170,38 @@ A trace store records three entities:
 
 Keep trace databases and run artifact folders private whenever steps process
 personal or confidential data.
+
+### Remote trace export
+
+An ephemeral runner loses its local trace store when the sandbox ends. To keep
+run history in a shared place (a dashboard, a team database, or a hosted
+SQLite or Postgres store), a host may configure a **trace webhook**. The
+runner then sends each run's trace there as a **trace document**.
+
+- **Trace document:** One JSON object per run with `trace_version`, `project`,
+  `run`, `step_attempts`, and `events`. Fields use the trace store names above.
+  Each event carries `detail` as a JSON value (stored as `detail_json`). The
+  [trace JSON Schema](./trace.schema.json) defines the format. `project` names
+  the repository or routine that produced the run, so one store can hold traces
+  from many runners.
+- **Complete snapshots:** Every document holds the whole run so far, never a
+  delta. Receivers must replace earlier data for the same `run_id`, so a resend
+  or retry never creates duplicates.
+- **When to send:** The runner sends a document each time it hands control back
+  to the agent or host: at a `prompt` step handoff, a failed gate, a
+  `needs_input` pause, a failed step, and when the run is `done`. A run that
+  disappears mid-step therefore still leaves its last known state behind.
+- **Best effort:** A failed export must not change the run outcome. The runner
+  may retry briefly, then reports a warning. The host can resend later from the
+  local store while it still exists.
+- **Not artifacts:** Documents carry trace data only. `artifact_path` is a
+  reference relative to `runs/`; artifacts stay with the runner unless a host
+  archives them separately.
+- **Credentials:** The webhook URL may live in repository config. The bearer
+  token stays in the host as a secret and is referenced by environment
+  variable name, never committed. Send documents over HTTPS, and only to a
+  private store when steps process personal or confidential data, since
+  summaries, errors, and event details can contain it.
 
 ## Relationship to Open Factory
 
