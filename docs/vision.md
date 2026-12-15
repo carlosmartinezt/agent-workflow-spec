@@ -1,6 +1,8 @@
-# Human-in-Command: Vision
+# Agent Workflow: Vision
 
-`agent-workflow-spec` is an open, portable format for workflows that AI agents run and humans stay in command of. The repository holds the format ([SPEC.md](../SPEC.md)) and a reference runner (the Node CLI in `src/`).
+[Agent Workflow](../README.md) is an open, portable format for workflows that AI agents run and humans stay in command of, plus a reference runner. The repository holds the format ([SPEC.md](../SPEC.md)) and the runner (the `agent-workflow` CLI in `src/`).
+
+The guiding idea is **human in command**: agents do the tasks, and humans make the decisions.
 
 This page says why the project exists and what it should become. It describes the goal, not the current state. For what is built today, see [What exists today](#what-exists-today), the [roadmap](./roadmap.md), and the [current limitations](./limitations.md).
 

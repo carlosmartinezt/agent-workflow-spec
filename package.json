@@ -2,7 +2,7 @@
   "name": "agent-workflow-spec",
   "version": "0.1.0",
   "type": "module",
-  "description": "Zero-dependency deterministic + LLM workflow runner and contract library for coding agents (no LLM API keys).",
+  "description": "Agent Workflow: a YAML workflow format and zero-dependency runner for recurring work done by the AI agent you already use. No LLM API keys.",
   "exports": {
     ".": {
       "types": "./src/index.d.ts",

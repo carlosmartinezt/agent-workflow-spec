@@ -1,26 +1,53 @@
-# Agent Workflow Specification
+# Agent Workflow
 
-Define workflows in YAML and use your agent to run them. Code handles explicit rules and operations. Prompts handle judgment. Triggers decide when a workflow runs (`manual`, `schedule`, or `event`). A repository can hold multiple workflows.
+Agent Workflow lets the AI agent you already use run your recurring work. Each workflow is a YAML file in your own repository. Code handles the rules, prompts handle judgment, and the run stops to ask you when a decision is yours.
 
-Start with [Draft 0.1](./SPEC.md), the [vision](./docs/vision.md), and the [authoring guide](./AUTHORING.md). See also the [roadmap](./docs/roadmap.md) and [current limitations](./docs/limitations.md).
+It has two parts:
 
-## Optional Node CLI
+- **The format:** `workflow.yaml` files with ordered steps, triggers (`manual`, `schedule`, or `event`), and escalation rules. See the [spec, Draft 0.1](./SPEC.md).
+- **The runner:** the `agent-workflow` CLI in this repository. Your agent calls it to run code steps, check each prompt step's output, pause for your input, and record a trace. It has zero dependencies and never calls a model, so it needs no LLM API keys.
 
-The included CLI supports the draft format and additional features, including TypeScript workflow definitions, gates, and saved runs. It requires Node 22.18 or later.
+## Who it is for
 
-## Install in any project
+One person or a small team who already uses an AI agent with access to their tools, and wants work like a morning brief or a weekly digest to run in the background and interrupt only for real decisions.
+
+## How it works
+
+1. You describe the workflow in plain language. Your agent writes the `workflow.yaml`, the code steps, and the prompts. See the [authoring guide](./AUTHORING.md).
+2. A trigger starts a run: you, a schedule, or an event.
+3. The runner runs code steps on its own and hands each prompt step to your agent.
+4. Gates check every prompt step's output before the run moves on.
+5. When a step needs you, the run pauses and sends you the question. It resumes when you answer.
+6. Every run leaves a trace you can inspect.
+
+## Quick start
+
+Requires Node 22.18 or later.
 
 ```bash
 npm install github:carlosmartinezt/agent-workflow-spec
+npx agent-workflow init      # adds AGENTS.md, workflows/, and .gitignore, never overwriting files
 ```
 
-Optional: scaffold the minimal runner files (`AGENTS.md`, `workflows/`, and `.gitignore`, never overwriting existing files):
+Then ask your agent to create a workflow, for example: "Read AGENTS.md and the Agent Workflow spec, then create a morning brief workflow that emails me one local story." Preview it without side effects:
 
 ```bash
-npx agent-workflow init
+npx agent-workflow doctor
+npx agent-workflow start <workflow-name> --dry
 ```
 
-## Recommended client structure
+To see a complete workflow first, try the [morning brief example](./examples/home/README.md).
+
+## Learn more
+
+- [Spec, Draft 0.1](./SPEC.md): the workflow format.
+- [Authoring guide](./AUTHORING.md): how to create and change workflows with your agent.
+- [Vision](./docs/vision.md): why the project exists and where it is going.
+- [Roadmap](./docs/roadmap.md) and [current limitations](./docs/limitations.md).
+
+The rest of this page is the runner reference.
+
+## Repository structure
 
 Every automation is a **workflow** in its own folder (`workflows/<name>/workflow.yaml`), with its code steps and prompts right next to it. Single-file workflows (`workflows/<name>.yaml`) also work.
 
@@ -155,7 +182,7 @@ npx agent-workflow serve --port 3000   # local, stores in runs/viewer.sqlite
 
 ## Built-in deterministic gates
 
-Import helpers directly from `"agent-workflow"`:
+Import helpers directly from `"agent-workflow-spec"`:
 
 - `defineWorkflow(def)` — typed workflow definition (steps with `run(ctx)` run as code; steps with `prompt` run as LLM)
 - `checkJsonFields(filePath, requiredFields)` — verifies artifact exists, parses, and has required keys

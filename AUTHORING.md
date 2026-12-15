@@ -1,6 +1,6 @@
 # Create a workflow with your agent
 
-Give your agent the link to [the specification](./SPEC.md) and a request like
+Give your agent the link to [the Agent Workflow specification](./SPEC.md) and a request like
 “Create a repo with a morning brief for me and Jenny. Choose one local story
 and email it to us.”
 
