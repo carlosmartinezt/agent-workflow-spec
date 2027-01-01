@@ -4,7 +4,12 @@
   "type": "object",
   "required": ["name", "steps"],
   "properties": {
-    "name": { "type": "string", "minLength": 1 },
+    "name": {
+      "$ref": "#/$defs/identifier"
+    },
+    "description": {
+      "type": "string"
+    },
     "triggers": {
       "type": "array",
       "items": {
@@ -32,6 +37,9 @@
         ]
       }
     },
+    "escalation": {
+      "$ref": "#/$defs/escalationConfig"
+    },
     "steps": {
       "type": "array",
       "minItems": 1,
@@ -39,14 +47,83 @@
         "type": "object",
         "required": ["id"],
         "properties": {
-          "id": { "type": "string", "minLength": 1 },
+          "id": {
+            "$ref": "#/$defs/identifier"
+          },
+          "description": {
+            "type": "string"
+          },
           "run": { "type": "string", "minLength": 1 },
           "prompt": { "type": "string", "minLength": 1 },
-          "input": { "type": "string", "minLength": 1 },
-          "output": { "type": "string", "minLength": 1 }
+          "input": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            ]
+          },
+          "output": { "type": "string", "minLength": 1 },
+          "required": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "gates": {
+            "type": "array",
+            "items": { "type": "object" }
+          },
+          "gate": { "type": "string", "minLength": 1 },
+          "escalation": {
+            "$ref": "#/$defs/escalationConfig"
+          }
         },
         "oneOf": [{ "required": ["run"] }, { "required": ["prompt"] }]
       }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "escalationTarget": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["channel"],
+          "properties": {
+            "channel": { "type": "string", "minLength": 1 },
+            "to": {
+              "oneOf": [
+                { "type": "string", "minLength": 1 },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "escalationConfig": {
+      "oneOf": [
+        { "$ref": "#/$defs/escalationTarget" },
+        {
+          "type": "object",
+          "properties": {
+            "manual": { "$ref": "#/$defs/escalationTarget" },
+            "schedule": { "$ref": "#/$defs/escalationTarget" },
+            "scheduled": { "$ref": "#/$defs/escalationTarget" },
+            "event": { "$ref": "#/$defs/escalationTarget" },
+            "default": { "$ref": "#/$defs/escalationTarget" }
+          }
+        }
+      ]
     }
   }
 }

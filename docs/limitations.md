@@ -7,7 +7,6 @@ Draft 0.1 intentionally optimizes for simplicity and zero external infrastructur
 - **Trust dial:** The format has no autonomy level per step or decision, and the runner does not count approvals or change behavior over time. Every `needs_input` pause is "ask first".
 - **Decision brief:** An escalation carries a free-text question. The context, options, recommendation, and proof of the 30-second brief are guidance for authors, not fields the runner checks.
 - **Outcome labels and replay:** There is no dataset format for `gold`, `neutral`, and `miss` labels and no replay command. See single-step replay below.
-- **Gates and escalation in the spec:** The runner supports gates, `required` fields, and `escalation` routing, but [workflow.schema.json](../workflow.schema.json) only describes the base step fields. Another runner cannot yet check itself against them.
 - **`noop` as a status:** The spec names a silent `noop` outcome. Today it is an instruction to the agent to stay quiet, not a run status the runner records.
 
 ## Limits of what is built

@@ -26,13 +26,15 @@ const DEFAULT_CONFIG = {
 
 const WORKFLOW_EXT = /\.(ts|mts|mjs|js)$/;
 const YAML_EXT = /\.(yaml|yml)$/;
-const VALID_TRIGGERS = new Set(["manual", "scheduled", "event"]);
+const IDENTIFIER_RE = /^[a-z0-9][a-z0-9_-]*$/;
+const VALID_TRIGGERS = new Set(["manual", "schedule", "event"]);
 
 function normalizeTrigger(raw) {
   if (raw == null || raw === "") return "manual";
   const value = String(raw).trim().toLowerCase();
+  if (value === "scheduled") return "schedule";
   if (!VALID_TRIGGERS.has(value)) {
-    throw new Error(`Invalid trigger "${raw}". Expected one of: manual, scheduled, event.`);
+    throw new Error(`Invalid trigger "${raw}". Expected one of: manual, schedule, event.`);
   }
   return value;
 }
@@ -42,7 +44,8 @@ export function resolveEscalation(wf, step, trigger = "manual", config = {}) {
   const cfg = step?.escalation ?? wf?.escalation ?? config?.escalation;
   if (!cfg) return null;
   if (typeof cfg === "string") return { channel: cfg };
-  const byTrigger = cfg[trigger] ?? cfg.default;
+  const mode = normalizeTrigger(trigger);
+  const byTrigger = cfg[mode] ?? (mode === "schedule" ? cfg.scheduled : undefined) ?? cfg.default;
   if (byTrigger) {
     return typeof byTrigger === "string" ? { channel: byTrigger } : byTrigger;
   }
@@ -83,13 +86,31 @@ async function loadYamlWorkflow(filePath, baseDir) {
   if (!raw || typeof raw.name !== "string" || !Array.isArray(raw.steps) || raw.steps.length === 0) {
     throw new Error(`Invalid YAML workflow in ${filePath}: requires name and non-empty steps array.`);
   }
+  if (!IDENTIFIER_RE.test(raw.name)) {
+    throw new Error(`Invalid workflow name "${raw.name}" in ${filePath}: must match ${IDENTIFIER_RE}.`);
+  }
   const steps = [];
+  const seenIds = new Set();
   for (const s of raw.steps) {
+    if (!s || typeof s.id !== "string" || !IDENTIFIER_RE.test(s.id)) {
+      throw new Error(`Invalid step id "${s?.id}" in ${filePath}: must match ${IDENTIFIER_RE}.`);
+    }
+    if (seenIds.has(s.id)) {
+      throw new Error(`Duplicate step id "${s.id}" in ${filePath}.`);
+    }
+    seenIds.add(s.id);
+    const rawInput = s.inputFile ?? s.input;
+    const inputFiles = Array.isArray(rawInput)
+      ? rawInput.filter((x) => typeof x === "string" && x.length > 0)
+      : typeof rawInput === "string" && rawInput.length > 0
+        ? [rawInput]
+        : undefined;
     const step = {
       id: s.id,
       description: s.description ?? "",
       prompt: s.prompt ?? s.promptFile,
-      inputFile: s.inputFile ?? s.input,
+      inputFile: inputFiles?.[0],
+      inputFiles,
       outputFile: s.outputFile ?? s.output,
       requiredFields: s.requiredFields ?? s.required,
       gates: Array.isArray(s.gates) ? s.gates : undefined,
@@ -395,7 +416,7 @@ export function startRun(wf, dryRun, config = loadConfig()) {
       throw new Error(`Input file not found: ${sourcePath}`);
     }
     const parsed = JSON.parse(readFileSync(sourcePath, "utf8"));
-    const targetName = wf.steps[0]?.inputFile ?? "event.json";
+    const targetName = wf.steps[0]?.inputFiles?.[0] ?? wf.steps[0]?.inputFile ?? "event.json";
     if (/[\\/]/.test(targetName) || targetName === "." || targetName === "..") {
       throw new Error(`Invalid input artifact name: ${targetName}`);
     }
@@ -452,9 +473,11 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
 
     if (stepKind(step) === "llm") {
       const promptPath = resolvePromptPath(wf, step);
-      const inputPath = step.inputFile ? join(ctx.runDir, step.inputFile) : null;
+      const declaredInputs = step.inputFiles ?? (step.inputFile ? [step.inputFile] : []);
+      const inputPaths = declaredInputs.map((f) => join(ctx.runDir, f));
+      const inputPath = inputPaths[0] ?? null;
       const outputPath = step.outputFile ? join(ctx.runDir, step.outputFile) : null;
-      const inputChars = fileCharCount(promptPath) + fileCharCount(inputPath);
+      const inputChars = fileCharCount(promptPath) + inputPaths.reduce((sum, p) => sum + fileCharCount(p), 0);
       const { model } = resolveUsage(config);
       const startedAt = nowIso();
       manifest.status = "waiting_for_llm";
@@ -481,6 +504,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
             description: step.description,
             promptFile: promptPath ? relative(resolve("."), promptPath) : null,
             inputPath,
+            ...(inputPaths.length > 1 ? { inputPaths } : {}),
             outputPath,
             humanInput: ctx.humanInput,
             requiredFields: step.requiredFields ?? [],

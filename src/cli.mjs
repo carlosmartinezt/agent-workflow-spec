@@ -34,7 +34,7 @@ You are the runtime for this repository. Code owns deterministic steps, gates, a
 ## How to run
 1. Run \`npx agent-workflow doctor\` first. Stop if any check fails.
 2. Start a run with fresh context: \`npx agent-workflow start <workflow>\`.
-   - Infer the trigger automatically from how you were invoked: use \`--trigger scheduled\` for background/scheduled runs, \`--trigger event --input <file>\` for event-triggered runs, and default \`manual\` when a user invoked you interactively.
+   - Infer the trigger automatically from how you were invoked: use \`--trigger schedule\` for background/scheduled runs, \`--trigger event --input <file>\` for event-triggered runs, and default \`manual\` when a user invoked you interactively.
    - Pass \`--dry\` for a preview without external side effects.
 3. Follow the JSON action printed by the CLI:
    - \`RUN_LLM_STEP\`: read \`promptFile\` and \`inputPath\`, do the judgment work, write valid JSON with \`requiredFields\` to \`outputPath\`, then run \`nextCommand\` (\`npx agent-workflow gate <step> <runId>\`). Pass \`--model\`, \`--input-tokens\`, \`--output-tokens\`, and \`--cost-usd\` if your runtime reports exact usage.
@@ -135,7 +135,7 @@ function usage() {
   agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
   agent-workflow list   [--workflows-dir <dir>]    List available workflows
   agent-workflow due    [--now <iso>] [--window-minutes <n>] [--json]  List workflows due in the current window (schedules + polling event triggers)
-  agent-workflow start  [workflow] [--dry] [--trigger <manual|scheduled|event>] [--input <file>]  Start a run and advance until the first LLM step or completion
+  agent-workflow start  [workflow] [--dry] [--trigger <manual|schedule|event>] [--input <file>]  Start a run and advance until the first LLM step or completion
   agent-workflow answer <runId> <answerFile>       Record a human response from a UTF-8 text file
   agent-workflow next   <runId>                    Resume an existing run
   agent-workflow gate   <stepId> <runId>           Verify an LLM step's output artifact and continue

@@ -64,6 +64,8 @@ test("viewer rejects bad documents and requires the bearer token when set", asyn
   assert.equal(await post(JSON.stringify(doc), "Bearer wrong"), 401);
   assert.equal(await post("{not json", "Bearer s3cret"), 400);
   assert.equal(await post(JSON.stringify({ run: {} }), "Bearer s3cret"), 400);
+  assert.equal(await post(JSON.stringify({ ...doc, trace_version: "0.2" }), "Bearer s3cret"), 400);
+  assert.equal(await post(JSON.stringify({ ...doc, run: { ...doc.run, trigger: "" } }), "Bearer s3cret"), 400);
   assert.equal(await post(JSON.stringify(doc), "Bearer s3cret"), 200);
   assert.equal((await store.list()).length, 1);
 });

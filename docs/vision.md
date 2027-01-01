@@ -122,7 +122,7 @@ Waking a model on a timer just to check whether work exists does not scale.
 | Idea | Status |
 | --- | --- |
 | Workflow format with code and prompt steps | Built. Covered by [SPEC.md](../SPEC.md) and the schema. |
-| Deterministic gates | Built in the runner. Not yet defined in the spec or schema. |
+| Deterministic gates | Built in the runner. Covered by [SPEC.md](../SPEC.md) and the schema. |
 | Triggers and the `due` dispatcher | Built. |
 | Pause for human input and resume | Built for a runner that keeps its local disk. Not yet durable across ephemeral runners. |
 | Trigger-aware escalation routing | Declared in config and passed to the agent. Delivery depends on the host. |
