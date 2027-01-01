@@ -98,3 +98,37 @@ steps:
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("YAML workflow supports multiple inputs and rejects invalid/duplicate identifiers", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "agent-wf-multi-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const wfDir = join(root, "workflows", "multi");
+  mkdirSync(wfDir, { recursive: true });
+  writeFileSync(join(wfDir, "combine.md"), "Combine a.json and b.json.");
+  writeFileSync(
+    join(wfDir, "workflow.yaml"),
+    `name: multi
+steps:
+  - id: combine
+    prompt: ./combine.md
+    input: [a.json, b.json]
+    output: out.json
+`,
+  );
+  const loaded = await loadWorkflows(join(root, "workflows"));
+  assert.deepEqual(loaded.multi.steps[0].inputFiles, ["a.json", "b.json"]);
+  assert.equal(loaded.multi.steps[0].inputFile, "a.json");
+
+  // Duplicate step IDs rejected
+  const dupDir = join(root, "dup");
+  mkdirSync(dupDir, { recursive: true });
+  writeFileSync(join(dupDir, "dup.yaml"), "name: dup\nsteps:\n  - id: s1\n    prompt: ./a.md\n  - id: s1\n    prompt: ./b.md\n");
+  await assert.rejects(() => loadWorkflows(dupDir), /Duplicate step id/);
+
+  // Invalid workflow name rejected
+  const badDir = join(root, "bad");
+  mkdirSync(badDir, { recursive: true });
+  writeFileSync(join(badDir, "bad.yaml"), "name: ../escape\nsteps:\n  - id: s1\n    prompt: ./a.md\n");
+  await assert.rejects(() => loadWorkflows(badDir), /Invalid workflow name/);
+});

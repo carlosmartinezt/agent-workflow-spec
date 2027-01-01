@@ -21,7 +21,7 @@
           "description": "For example running, waiting_for_llm, needs_input, done, or failed."
         },
         "dry_run": { "type": "boolean" },
-        "trigger": { "enum": ["manual", "scheduled", "event"] },
+        "trigger": { "enum": ["manual", "schedule", "event", "scheduled"] },
         "runner": { "type": ["string", "null"] },
         "git_sha": { "type": ["string", "null"] },
         "started_at": { "type": "string", "format": "date-time" },

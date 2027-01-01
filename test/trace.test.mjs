@@ -208,7 +208,7 @@ test("CLI runs and trace commands inspect traces.sqlite and traceStore: false di
   assert.equal(existsSync(join(disabledDir, "traces.sqlite")), false);
 });
 
-test("trigger modes route escalations differently for manual vs scheduled runs", (t) => {
+test("trigger modes route escalations differently for manual vs schedule runs (with scheduled alias)", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "agent-workflow-trigger-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   mkdirSync(join(cwd, "workflows"));
@@ -219,7 +219,7 @@ test("trigger modes route escalations differently for manual vs scheduled runs",
       "escalation:",
       "  manual:",
       "    channel: chat",
-      "  scheduled:",
+      "  schedule:",
       "    channel: email",
       "    to: [OWNER_EMAIL]",
       "steps:",
@@ -235,17 +235,26 @@ test("trigger modes route escalations differently for manual vs scheduled runs",
     name: "brief",
     escalation: {
       manual: { channel: "chat" },
-      scheduled: { channel: "email", to: ["OWNER_EMAIL"] },
+      schedule: { channel: "email", to: ["OWNER_EMAIL"] },
     },
     steps: [{ id: "review" }],
   };
   assert.deepEqual(resolveEscalation(wf, wf.steps[0], "manual"), { channel: "chat" });
+  assert.deepEqual(resolveEscalation(wf, wf.steps[0], "schedule"), { channel: "email", to: ["OWNER_EMAIL"] });
   assert.deepEqual(resolveEscalation(wf, wf.steps[0], "scheduled"), { channel: "email", to: ["OWNER_EMAIL"] });
+
+  // Backwards-compatible legacy escalation.scheduled key
+  const legacyWf = {
+    name: "legacy",
+    escalation: { scheduled: { channel: "slack", to: ["#ops"] } },
+    steps: [{ id: "review" }],
+  };
+  assert.deepEqual(resolveEscalation(legacyWf, legacyWf.steps[0], "schedule"), { channel: "slack", to: ["#ops"] });
 
   const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
   const call = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
 
-  const start = call("start", "brief", "--dry", "--trigger", "scheduled");
+  const start = call("start", "brief", "--dry", "--trigger", "schedule");
   assert.equal(start.status, 0, start.stderr);
   const { runId, outputPath } = JSON.parse(start.stdout.slice(start.stdout.indexOf("{")));
   writeFileSync(outputPath, JSON.stringify({ status: "needs_input", question: "Approve send?" }));
@@ -254,13 +263,13 @@ test("trigger modes route escalations differently for manual vs scheduled runs",
   assert.equal(gated.status, 0, gated.stderr);
   const handoff = JSON.parse(gated.stdout);
   assert.equal(handoff.action, "NEEDS_INPUT");
-  assert.equal(handoff.trigger, "scheduled");
+  assert.equal(handoff.trigger, "schedule");
   assert.deepEqual(handoff.escalation, { channel: "email", to: ["OWNER_EMAIL"] });
 
   const trace = JSON.parse(call("trace", runId, "--json").stdout);
-  assert.equal(trace.run.trigger, "scheduled");
+  assert.equal(trace.run.trigger, "schedule");
   const escEvent = trace.events.find((e) => e.eventType === "step.needs_input");
-  assert.equal(escEvent.detail.trigger, "scheduled");
+  assert.equal(escEvent.detail.trigger, "schedule");
   assert.deepEqual(escEvent.detail.escalation, { channel: "email", to: ["OWNER_EMAIL"] });
 });
 

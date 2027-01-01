@@ -10,5 +10,5 @@ steps:
     required: [headline, url]
   - id: preview
     run: ./steps.mjs#preview
-    input: brief.json
+    input: [brief.json, news.json]
     output: preview.json

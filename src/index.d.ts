@@ -1,5 +1,5 @@
 export type StepStatus = "pass" | "fail" | "needs_input" | "noop";
-export type RunTrigger = "manual" | "scheduled" | "event";
+export type RunTrigger = "manual" | "schedule" | "event";
 
 export interface EscalationTarget {
   channel: string;
@@ -12,6 +12,8 @@ export type EscalationConfig =
   | EscalationTarget
   | {
       manual?: string | EscalationTarget;
+      schedule?: string | EscalationTarget;
+      /** @deprecated Use `schedule`. */
       scheduled?: string | EscalationTarget;
       event?: string | EscalationTarget;
       default?: string | EscalationTarget;
@@ -77,7 +79,7 @@ export interface TraceDocument {
     workflow: string;
     status: string;
     dry_run: boolean;
-    trigger: "manual" | "scheduled" | "event";
+    trigger: "manual" | "schedule" | "event" | "scheduled";
     runner: string | null;
     git_sha: string | null;
     started_at: string;
@@ -178,6 +180,8 @@ export interface StepDef {
   promptFile?: string;
   /** Optional temporary JSON artifact (in runDir) this step reads. */
   inputFile?: string;
+  /** Optional list of artifacts (in runDir) this step reads. */
+  inputFiles?: string[];
   /** Optional temporary JSON artifact (in runDir) this step writes. */
   outputFile?: string;
   /** Optional top-level JSON keys that must exist in outputFile for the gate to pass. */
