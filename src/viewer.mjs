@@ -61,8 +61,10 @@ export async function openViewerStore({ databaseUrl, sqlitePath = "runs/viewer.s
 function validDocument(doc) {
   const run = doc?.run;
   return Boolean(
-    run && typeof run.run_id === "string" && run.run_id && typeof run.workflow === "string" &&
-      typeof run.status === "string" && typeof run.started_at === "string" &&
+    doc?.trace_version === "0.1" &&
+      run && typeof run.run_id === "string" && run.run_id && typeof run.workflow === "string" &&
+      typeof run.status === "string" && typeof run.trigger === "string" && run.trigger &&
+      typeof run.started_at === "string" &&
       Array.isArray(doc.step_attempts) && Array.isArray(doc.events),
   );
 }
