@@ -125,7 +125,7 @@ test("YAML parsing and workflow.schema.json support event trigger mode: poll and
   const schema = JSON.parse(readFileSync(schemaPath, "utf8"));
   assert.deepEqual(schema.required, ["name", "steps"]);
   assert.deepEqual(schema.properties.triggers.items.properties.mode.enum, ["push", "poll"]);
-  assert.deepEqual(schema.properties.triggers.items.properties.type.enum, ["manual", "schedule", "event"]);
+  assert.deepEqual(schema.properties.triggers.items.properties.type.enum, ["manual", "schedule", "event", "queue"]);
 
   const yamlText = `
 name: slack-watcher

@@ -3,18 +3,21 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   advanceRun,
+  checkConcurrency,
+  checkLimits,
   listRuns,
   loadConfig,
   loadManifest,
   loadWorkflows,
   pruneRuns,
   runDoctor,
+  runFactoryLoop,
   recordHumanInput,
   startRun,
   stepKind,
   verifyLlmGate,
 } from "./runner.mjs";
-import { exportRunTrace, getRunTrace, listTraceRuns, pushRunTrace } from "./trace.mjs";
+import { exportRunTrace, getRunTrace, listTraceRuns, pushRunTrace, traceFactoryEvent } from "./trace.mjs";
 import { evaluateDueWorkflows } from "./due.mjs";
 import { createViewerServer, openViewerStore } from "./viewer.mjs";
 
@@ -57,6 +60,7 @@ const jsonOutput = args.includes("--json");
 const strayFlag = args.includes("--stray");
 const allFlag = args.includes("--all");
 const exportFlag = args.includes("--export");
+const watchFlag = args.includes("--watch");
 
 function flagValue(name) {
   const idx = args.indexOf(name);
@@ -80,6 +84,8 @@ const valuedFlags = new Set([
   "--url",
   "--project",
   "--port",
+  "--max-runs",
+  "--poll-seconds",
 ]);
 const workflowsDirOverride = flagValue("--workflows-dir");
 const workflowFilter = flagValue("--workflow");
@@ -97,6 +103,8 @@ const nowFlag = flagValue("--now");
 const windowMinutesRaw = flagValue("--window-minutes");
 const urlFlag = flagValue("--url");
 const projectFlag = flagValue("--project");
+const maxRunsRaw = flagValue("--max-runs");
+const pollSecondsRaw = flagValue("--poll-seconds");
 
 function parseNonNegNumber(raw, flagName) {
   if (raw == null) return undefined;
@@ -135,7 +143,8 @@ function usage() {
   agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
   agent-workflow list   [--workflows-dir <dir>]    List available workflows
   agent-workflow due    [--now <iso>] [--window-minutes <n>] [--json]  List workflows due in the current window (schedules + polling event triggers)
-  agent-workflow start  [workflow] [--dry] [--trigger <manual|schedule|event>] [--input <file>]  Start a run and advance until the first LLM step or completion
+  agent-workflow start  [workflow] [--dry] [--trigger <manual|schedule|event|queue>] [--input <file>]  Start a run and advance until the first LLM step or completion
+  agent-workflow loop   [workflow] [--dry] [--max-runs <n>] [--watch] [--poll-seconds <n>] [--trigger <queue|manual|schedule|event>]  Drain a continuous/queue workflow safely with concurrency, limits, and workspace isolation
   agent-workflow answer <runId> <answerFile>       Record a human response from a UTF-8 text file
   agent-workflow next   <runId>                    Resume an existing run
   agent-workflow gate   <stepId> <runId>           Verify an LLM step's output artifact and continue
@@ -233,9 +242,56 @@ if (cmd === "start") {
     ...(triggerOverride ? { trigger: triggerOverride } : {}),
     ...(inputPathOverride ? { inputPath: inputPathOverride } : {}),
   };
+  if (wf.limits || config.limits) {
+    const trigger = triggerOverride ?? process.env.AGENT_WORKFLOW_TRIGGER ?? "manual";
+    const limitCheck = checkLimits(wf, runConfig, { trigger });
+    if (!limitCheck.allowed) {
+      if (limitCheck.reason === "circuit_breaker") {
+        console.error(JSON.stringify({ action: "FACTORY_PAUSED", workflow: wf.name, ...limitCheck }, null, 2));
+        process.exit(1);
+      }
+      console.log(JSON.stringify({ action: "FACTORY_LIMIT", workflow: wf.name, ...limitCheck }, null, 2));
+      process.exit(0);
+    }
+  }
+  if (wf.concurrency || config.concurrency) {
+    const concCheck = checkConcurrency(wf, runConfig);
+    if (!concCheck.allowed) {
+      traceFactoryEvent(runConfig, {
+        workflow: wf.name,
+        eventType: concCheck.policy === "queue" ? "concurrency.queued" : "concurrency.skipped",
+        detail: { policy: concCheck.policy, activeRuns: concCheck.activeRuns, maxConcurrent: concCheck.maxConcurrent },
+      });
+      console.log(JSON.stringify({ action: "FACTORY_BUSY", workflow: wf.name, ...concCheck }, null, 2));
+      process.exit(0);
+    }
+  }
   const manifest = startRun(wf, dryRun, runConfig);
   console.log(`Started run ${manifest.runId} (workflow: ${wf.name}, trigger: ${manifest.trigger}${dryRun ? ", dryRun" : ""})`);
   await advanceRun(wf, manifest.runId, runConfig);
+  process.exit(process.exitCode ?? 0);
+}
+
+if (cmd === "loop") {
+  const name = arg1 ?? config.defaultWorkflow ?? Object.keys(workflows)[0];
+  const wf = workflows[name];
+  if (!wf) {
+    console.error(`Unknown workflow "${name}". Available: ${Object.keys(workflows).join(", ") || "none"}`);
+    process.exit(1);
+  }
+  const maxRuns = maxRunsRaw != null ? parseNonNegNumber(maxRunsRaw, "--max-runs") : undefined;
+  const pollSeconds = pollSecondsRaw != null ? parseNonNegNumber(pollSecondsRaw, "--poll-seconds") : undefined;
+  await runFactoryLoop(
+    wf,
+    {
+      dryRun,
+      watch: watchFlag,
+      ...(triggerOverride ? { trigger: triggerOverride } : {}),
+      ...(maxRuns != null ? { maxRuns } : {}),
+      ...(pollSeconds != null ? { pollSeconds } : {}),
+    },
+    config,
+  );
   process.exit(process.exitCode ?? 0);
 }
 

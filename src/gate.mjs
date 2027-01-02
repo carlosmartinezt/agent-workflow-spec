@@ -43,9 +43,12 @@ export function checkJsonFields(filePath, requiredFields = []) {
 }
 
 /** Verify git changes stay inside allowed patterns and never touch protected paths. */
-export function checkGitScope(allowed = [], protectedPaths = [], baseRef = "HEAD") {
+export function checkGitScope(allowed = [], protectedPaths = [], baseRef = "HEAD", cwd = undefined) {
   try {
-    const raw = execFileSync("git", ["diff", "--name-only", baseRef], { encoding: "utf8" }).trim();
+    const raw = execFileSync("git", ["diff", "--name-only", baseRef], {
+      encoding: "utf8",
+      ...(cwd ? { cwd } : {}),
+    }).trim();
     const changed = raw ? raw.split("\n").map((s) => s.trim()).filter(Boolean) : [];
     const hitProtected = changed.filter((f) => protectedPaths.some((p) => matchPattern(f, p)));
     if (hitProtected.length > 0) {
@@ -68,9 +71,13 @@ export function checkGitScope(allowed = [], protectedPaths = [], baseRef = "HEAD
 }
 
 /** Run a deterministic CLI command and verify its exit code is in expectedExitCodes. */
-export function checkCommand(name, cmd, args, expectedExitCodes = [0]) {
+export function checkCommand(name, cmd, args, expectedExitCodes = [0], cwd = undefined) {
   try {
-    execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync(cmd, args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(cwd ? { cwd } : {}),
+    });
     const passed = expectedExitCodes.includes(0);
     return { name, passed, detail: `${cmd} ${args.join(" ")} exited 0` };
   } catch (err) {
@@ -212,6 +219,7 @@ export function evaluateDeclarativeGates(gateSpecs = [], ctx, step) {
             rule.allowed ?? scope.allowed ?? [],
             rule.protected ?? scope.protected ?? [],
             rule.baseRef ?? "HEAD",
+            ctx.workDir,
           ),
         );
       }
@@ -223,7 +231,7 @@ export function evaluateDeclarativeGates(gateSpecs = [], ctx, step) {
         checks.push({ name: rule.name ?? "command", passed: true, detail: `Skipped ${rule.name ?? "command"} gate` });
       } else {
         const cmd = rule.cmd === "node" ? process.execPath : rule.cmd;
-        checks.push(checkCommand(rule.name ?? rule.cmd, cmd, rule.args ?? [], rule.expectedExitCodes ?? [0]));
+        checks.push(checkCommand(rule.name ?? rule.cmd, cmd, rule.args ?? [], rule.expectedExitCodes ?? [0], ctx.workDir));
       }
     }
   }

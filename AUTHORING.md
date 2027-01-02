@@ -32,6 +32,19 @@ email recipient list and add the Slack destination in settings.json. Run the
 preview again. The same editorial prompt still selects the story. For a live
 workflow, the delivery implementation must support each configured destination.
 
+## Run a continuous backlog / software factory
+
+For workflows that drain a queue over time (such as issues or PR tasks):
+
+1. Declare a `queue` trigger alongside `concurrency`, `workspace` (`worktree`
+   or `branch`), and `limits` (`maxRunsPerDay`, `maxConsecutiveFailures`,
+   `cooldownSeconds`) in `workflow.yaml`.
+2. Put atomic item claiming in the first `run` step: return `itemKey` so no two
+   active runs pick the same item, and return `status: "noop"` when the queue
+   is empty.
+3. Run `npx agent-workflow loop <workflow> --dry` to preview draining the
+   backlog safely. See the [software factory example](./examples/factory/README.md).
+
 ## Evaluate and improve over time
 
 1. Collect real outcomes on delivered outputs (human edits, approvals,

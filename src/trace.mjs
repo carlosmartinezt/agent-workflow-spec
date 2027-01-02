@@ -49,9 +49,18 @@ CREATE TABLE IF NOT EXISTS events (
   detail_json TEXT
 );
 
+CREATE TABLE IF NOT EXISTS factory_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workflow TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  timestamp TEXT NOT NULL,
+  detail_json TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_runs_workflow_started ON runs(workflow, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_step_attempts_run ON step_attempts(run_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id);
+CREATE INDEX IF NOT EXISTS idx_factory_events_workflow ON factory_events(workflow, id);
 `;
 
 export function getTraceStorePath(config = {}) {
@@ -662,4 +671,103 @@ export async function pushRunTrace(config = {}, runId, options = {}) {
 
   warn(lastError);
   return { pushed: false, status: lastStatus, error: lastError, runId };
+}
+
+/** Record a workflow-level factory/limit/concurrency event in traces.sqlite. */
+export function traceFactoryEvent(config, { workflow, eventType, timestamp = new Date().toISOString(), detail = null }) {
+  return withTraceDb(config, (db) => {
+    db.prepare(`
+      INSERT INTO factory_events (workflow, event_type, timestamp, detail_json)
+      VALUES (?, ?, ?, ?)
+    `).run(workflow, eventType, timestamp, detail == null ? null : JSON.stringify(detail));
+  });
+}
+
+/** List workflow-level factory events from traces.sqlite. */
+export function listFactoryEvents(config = {}, { workflow, limit = 50 } = {}) {
+  const rows = withTraceDb(
+    config,
+    (db) => {
+      if (workflow) {
+        return db.prepare(`
+          SELECT * FROM factory_events
+          WHERE workflow = ?
+          ORDER BY id DESC
+          LIMIT ?
+        `).all(workflow, limit);
+      }
+      return db.prepare(`
+        SELECT * FROM factory_events
+        ORDER BY id DESC
+        LIMIT ?
+      `).all(limit);
+    },
+    { create: false },
+  );
+  return (rows ?? []).map((row) => {
+    let detail = null;
+    if (row.detail_json) {
+      try {
+        detail = JSON.parse(row.detail_json);
+      } catch {
+        detail = row.detail_json;
+      }
+    }
+    return {
+      id: Number(row.id),
+      workflow: row.workflow,
+      eventType: row.event_type,
+      timestamp: row.timestamp,
+      detail,
+    };
+  });
+}
+
+/** Compute daily run count, last run start time, and trailing consecutive failures for a workflow. */
+export function getWorkflowLimitStats(config = {}, workflow, { now = Date.now() } = {}) {
+  const dayStart = new Date(now);
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const dayStartIso = dayStart.toISOString();
+
+  const stats = withTraceDb(
+    config,
+    (db) => {
+      const todayRow = db.prepare(`
+        SELECT COUNT(*) AS count
+        FROM runs
+        WHERE workflow = ? AND started_at >= ? AND status != 'noop'
+      `).get(workflow, dayStartIso);
+
+      const lastRow = db.prepare(`
+        SELECT started_at
+        FROM runs
+        WHERE workflow = ?
+        ORDER BY started_at DESC
+        LIMIT 1
+      `).get(workflow);
+
+      const recentTerminal = db.prepare(`
+        SELECT status
+        FROM runs
+        WHERE workflow = ? AND status IN ('done', 'failed')
+        ORDER BY started_at DESC
+        LIMIT 100
+      `).all(workflow);
+
+      let consecutiveFailures = 0;
+      for (const row of recentTerminal) {
+        if (row.status === "failed") consecutiveFailures += 1;
+        else break;
+      }
+
+      return {
+        runsToday: Number(todayRow?.count ?? 0),
+        lastStartedAt: lastRow?.started_at ?? null,
+        consecutiveFailures,
+      };
+    },
+    { create: false },
+  );
+
+  return stats ?? { runsToday: 0, lastStartedAt: null, consecutiveFailures: 0 };
 }

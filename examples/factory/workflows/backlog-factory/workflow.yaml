@@ -1,0 +1,48 @@
+name: backlog-factory
+description: Drain ready backlog items in isolated git worktrees
+triggers:
+  - type: manual
+  - type: queue
+    source: backlog.json
+    pollSeconds: 60
+    stopWhenEmpty: true
+concurrency:
+  policy: parallel
+  maxConcurrent: 2
+  countPaused: false
+workspace:
+  mode: worktree
+  baseRef: main
+  branchPrefix: factory/
+  cleanup: merged-only
+limits:
+  maxRunsPerDay: 20
+  maxConsecutiveFailures: 3
+  cooldownSeconds: 10
+escalation:
+  manual:
+    channel: chat
+  queue:
+    channel: email
+    to: [OWNER_EMAIL]
+steps:
+  - id: claim
+    description: Claim the next ready item from backlog.json or exit noop when empty
+    run: ./steps.mjs#claim
+    output: item.json
+    required: [id, title]
+  - id: implement
+    description: Draft the code change for the claimed backlog item
+    prompt: ./implement.md
+    input: item.json
+    output: patch.json
+    required: [summary, filesChanged]
+    gates:
+      - nonEmpty: [summary]
+      - arrays: [filesChanged]
+  - id: land
+    description: Prepare PR preview or mark the backlog item landed
+    run: ./steps.mjs#land
+    input: [item.json, patch.json]
+    output: landed.json
+    required: [id, status]

@@ -8,6 +8,13 @@ export {
   saveManifest,
   recordHumanInput,
   resolveEscalation,
+  resolveConcurrency,
+  resolveWorkspaceConfig,
+  resolveLimits,
+  checkConcurrency,
+  checkLimits,
+  cleanupWorkspace,
+  runFactoryLoop,
   runDoctor,
   startRun,
   advanceRun,
@@ -24,6 +31,9 @@ export {
   resolveTraceWebhook,
   checkTraceWebhookUrl,
   pushRunTrace,
+  traceFactoryEvent,
+  listFactoryEvents,
+  getWorkflowLimitStats,
 } from "./trace.mjs";
 export { evaluateDueWorkflows, parseCron, matchesCron } from "./due.mjs";
 export { openViewerStore, createViewerServer } from "./viewer.mjs";
