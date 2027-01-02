@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 const MONTH_NAMES = {
   jan: 1,
   feb: 2,
@@ -210,11 +213,54 @@ function normalizeWindowMinutes(windowMinutes) {
   return value;
 }
 
+const READY_STATUSES = new Set(["ready", "queued", "pending"]);
+const DONE_STATUSES = new Set(["done", "completed"]);
+
+function inspectLocalQueue(source, cwd) {
+  const looksLikeFile = source.endsWith(".json") || source.includes("/") || source.includes("\\");
+  const fullPath = resolve(cwd, source);
+  if (!existsSync(fullPath)) {
+    return looksLikeFile ? { isLocalFile: true, readyCount: 0 } : { isLocalFile: false, readyCount: null };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(fullPath, "utf8"));
+    const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : null;
+    if (!items) return { isLocalFile: true, readyCount: 0 };
+
+    const hasStatus = items.some((item) => item && typeof item === "object" && typeof item.status === "string");
+    if (!hasStatus) {
+      return { isLocalFile: true, readyCount: items.length };
+    }
+
+    const doneIds = new Set(
+      items
+        .filter((item) => item && typeof item === "object" && DONE_STATUSES.has(String(item.status).toLowerCase()))
+        .map((item) => item.id)
+        .filter((id) => id != null),
+    );
+
+    const readyCount = items.filter((item) => {
+      if (!item || typeof item !== "object") return false;
+      if (!READY_STATUSES.has(String(item.status ?? "").toLowerCase())) return false;
+      const deps = Array.isArray(item.dependsOn) ? item.dependsOn : [];
+      return deps.every((dep) => doneIds.has(dep));
+    }).length;
+
+    return { isLocalFile: true, readyCount };
+  } catch {
+    return { isLocalFile: true, readyCount: 0 };
+  }
+}
+
 /**
  * Evaluate loaded workflows and return triggers that are due within the window
- * ending at `now` (schedule crons in their configured timezone, plus polling event triggers).
+ * ending at `now` (schedule crons in their configured timezone, polling event
+ * triggers, and queue triggers with ready work).
  */
-export function evaluateDueWorkflows(workflows, { now = new Date(), windowMinutes = 60 } = {}) {
+export function evaluateDueWorkflows(
+  workflows,
+  { now = new Date(), windowMinutes = 60, cwd = process.cwd(), checkEligibility = null } = {},
+) {
   const nowDate = normalizeNow(now);
   const windowMins = normalizeWindowMinutes(windowMinutes);
   const cache = new Map();
@@ -234,7 +280,7 @@ export function evaluateDueWorkflows(workflows, { now = new Date(), windowMinute
       if (trigger.type === "schedule" && typeof trigger.cron === "string" && trigger.cron.trim()) {
         const timeZone = trigger.timezone ?? wf.timezone ?? "UTC";
         const match = findCronMatchInWindow(trigger.cron, nowDate, windowMins, timeZone, cache);
-        if (match) {
+        if (match && (!checkEligibility || checkEligibility(wf, "schedule", nowDate))) {
           due.push({
             workflow: wf.name,
             trigger: "schedule",
@@ -246,7 +292,7 @@ export function evaluateDueWorkflows(workflows, { now = new Date(), windowMinute
         }
       } else if (trigger.type === "event") {
         const mode = String(trigger.mode ?? "push").trim().toLowerCase();
-        if (mode === "poll") {
+        if (mode === "poll" && (!checkEligibility || checkEligibility(wf, "event", nowDate))) {
           const source = trigger.source ?? "unknown";
           due.push({
             workflow: wf.name,
@@ -254,6 +300,36 @@ export function evaluateDueWorkflows(workflows, { now = new Date(), windowMinute
             reason: `polling event trigger (source: ${source})`,
             source,
             mode: "poll",
+          });
+        }
+      } else if (trigger.type === "queue") {
+        if (checkEligibility && !checkEligibility(wf, "queue", nowDate)) continue;
+        const source = typeof trigger.source === "string" && trigger.source.trim() ? trigger.source.trim() : null;
+        if (source) {
+          const queue = inspectLocalQueue(source, cwd);
+          if (queue.isLocalFile) {
+            if (queue.readyCount > 0) {
+              due.push({
+                workflow: wf.name,
+                trigger: "queue",
+                reason: `queue "${source}" has ${queue.readyCount} ready item${queue.readyCount === 1 ? "" : "s"}`,
+                source,
+                readyCount: queue.readyCount,
+              });
+            }
+          } else {
+            due.push({
+              workflow: wf.name,
+              trigger: "queue",
+              reason: `queue trigger (source: ${source})`,
+              source,
+            });
+          }
+        } else {
+          due.push({
+            workflow: wf.name,
+            trigger: "queue",
+            reason: "queue trigger",
           });
         }
       }

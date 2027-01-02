@@ -205,7 +205,20 @@ if (cmd === "list") {
 if (cmd === "due") {
   let result;
   try {
-    const options = {};
+    const options = {
+      cwd: process.cwd(),
+      checkEligibility: (wf, trigger, nowDate) => {
+        if (wf.limits || config.limits) {
+          const limitCheck = checkLimits(wf, config, { now: nowDate.getTime(), trigger, record: false });
+          if (!limitCheck.allowed) return false;
+        }
+        if (wf.concurrency || config.concurrency) {
+          const concCheck = checkConcurrency(wf, config);
+          if (!concCheck.allowed) return false;
+        }
+        return true;
+      },
+    };
     if (nowFlag !== undefined) options.now = nowFlag;
     if (windowMinutesRaw !== undefined) options.windowMinutes = windowMinutesRaw;
     result = evaluateDueWorkflows(workflows, options);

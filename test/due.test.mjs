@@ -302,3 +302,64 @@ test("init AGENTS.md delegates to runbook, and runbook documents ephemeral dispa
   assert.match(runbook, /noop/);
   assert.match(runbook, /traceWebhook/);
 });
+
+test("evaluateDueWorkflows and CLI `due` support queue triggers backed by local JSON files", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-workflow-due-queue-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "workflows", "backlog-delivery"), { recursive: true });
+  mkdirSync(join(cwd, "docs"), { recursive: true });
+  writeFileSync(join(cwd, "workflows", "backlog-delivery", "p.md"), "Do work.");
+  writeFileSync(
+    join(cwd, "workflows", "backlog-delivery", "workflow.yaml"),
+    [
+      "name: backlog-delivery",
+      "triggers:",
+      "  - type: queue",
+      "    source: docs/backlog.json",
+      "steps:",
+      "  - id: plan",
+      "    prompt: ./p.md",
+      "    output: plan.json",
+      "",
+    ].join("\n"),
+  );
+
+  const call = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+
+  // Missing backlog file -> not due
+  let res = call("due", "--json", "--exit-code");
+  assert.equal(res.status, 1, res.stderr);
+  assert.equal(JSON.parse(res.stdout).due.length, 0);
+
+  // Ready item whose dependency is not done -> not due
+  writeFileSync(
+    join(cwd, "docs", "backlog.json"),
+    JSON.stringify({
+      items: [
+        { id: "a", status: "in_progress", dependsOn: [] },
+        { id: "b", status: "ready", dependsOn: ["a"] },
+      ],
+    }),
+  );
+  res = call("due", "--json", "--exit-code");
+  assert.equal(res.status, 1, res.stderr);
+  assert.equal(JSON.parse(res.stdout).due.length, 0);
+
+  // Dependency marked done -> 1 ready item -> due
+  writeFileSync(
+    join(cwd, "docs", "backlog.json"),
+    JSON.stringify({
+      items: [
+        { id: "a", status: "done", dependsOn: [] },
+        { id: "b", status: "ready", dependsOn: ["a"] },
+      ],
+    }),
+  );
+  res = call("due", "--json", "--exit-code");
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.due.length, 1);
+  assert.equal(parsed.due[0].workflow, "backlog-delivery");
+  assert.equal(parsed.due[0].trigger, "queue");
+  assert.equal(parsed.due[0].readyCount, 1);
+});
