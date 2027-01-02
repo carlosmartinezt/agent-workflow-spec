@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   advanceRun,
   checkConcurrency,
@@ -21,31 +22,18 @@ import { exportRunTrace, getRunTrace, listTraceRuns, pushRunTrace, traceFactoryE
 import { evaluateDueWorkflows } from "./due.mjs";
 import { createViewerServer, openViewerStore } from "./viewer.mjs";
 
-const STARTER_AGENTS_MD = `# Agent Workflow Loop
+const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-You are the runtime for this repository. Code owns deterministic steps, gates, and trace state; you perform \`prompt\` steps and follow the CLI handoffs.
+const STARTER_AGENTS_MD = `# Agent Workflow
 
-## Ephemeral runner and dispatcher
-- Treat the runner as ephemeral and disposable. Every run must work from a brand-new chat, agent, or sandbox with zero local disk history.
-- Local \`workflows/.runs/\` files are scratch space only. Derive watermarks, deduplication, and state checks from external systems of record (Slack history, GitHub issues or PRs, Notion, email, etc.).
-- Use zero-token triggers: prefer webhooks or code checks that exit with 0 LLM tokens when nothing is due or new. Keep mechanical work in code steps and save LLM tokens for judgment.
-- Keep this repo as the single source of truth: host trigger scripts should read schedules and config from this repo at runtime instead of hardcoding them.
-- On a scheduled heartbeat tick (for example, one hourly routine for the whole repo), run \`npx agent-workflow due --json\` to see which workflows are due by schedule or \`mode: poll\` event trigger, and start only those workflows.
-- If a triggered run checks its sources and finds nothing new or nothing clearing the bar, exit silently as a \`noop\` without notifying the user.
-- Local \`workflows/.runs/traces.sqlite\` disappears with an ephemeral runner. If \`workflows/config.json\` sets \`traceWebhook\`, the runner exports each run's trace automatically; never put the webhook token in the repo.
+Follow the canonical runbook for this repository by running \`npx agent-workflow runbook\` (or reading \`RUNBOOK.md\` in the installed \`agent-workflow\` package).
 
-## How to run
-1. Run \`npx agent-workflow doctor\` first. Stop if any check fails.
-2. Start a run with fresh context: \`npx agent-workflow start <workflow>\`.
-   - Infer the trigger automatically from how you were invoked: use \`--trigger schedule\` for background/scheduled runs, \`--trigger event --input <file>\` for event-triggered runs, and default \`manual\` when a user invoked you interactively.
-   - Pass \`--dry\` for a preview without external side effects.
-3. Follow the JSON action printed by the CLI:
-   - \`RUN_LLM_STEP\`: read \`promptFile\` and \`inputPath\`, do the judgment work, write valid JSON with \`requiredFields\` to \`outputPath\`, then run \`nextCommand\` (\`npx agent-workflow gate <step> <runId>\`). Pass \`--model\`, \`--input-tokens\`, \`--output-tokens\`, and \`--cost-usd\` if your runtime reports exact usage.
-   - \`NEEDS_INPUT\`: deliver the question and any review artifact through the resolved \`escalation\` channel for this run's \`trigger\` mode (or ask the user where escalations should go if none is configured), then stop. Record their response with \`npx agent-workflow answer <runId> <answerFile>\` and resume with \`npx agent-workflow next <runId>\`.
-   - \`GATE_FAILED\`: fix the failing checks and re-run \`gate\`.
-   - \`WORKFLOW_DONE\`: summarize the result and finish (or stay silent for a \`noop\` run).
-4. \`workflows/.runs/\` is owned by the runner. Never create ad-hoc folders inside \`workflows/.runs/\`. Put throwaway dev previews in \`/tmp\` and verify changes with a real \`npx agent-workflow start <workflow> --dry\` run.
-5. Inspect run history, durations, retries, and token/cost traces with \`npx agent-workflow runs\` and \`npx agent-workflow trace <runId>\`.
+- When invoked with no specific workflow (for example, on an hourly schedule or with \`run this\`), follow the **Default / scheduled run** loop in the runbook.
+- Keep credentials and personal addresses in the host environment.
+
+## Repository-specific notes
+
+Add any host delivery rules or repo-specific instructions below.
 `;
 
 const STARTER_GITIGNORE = `node_modules/
@@ -140,6 +128,7 @@ function formatDuration(ms) {
 function usage() {
   console.error(`Usage:
   agent-workflow init [targetDir]                  Scaffold minimal AGENTS.md, workflows/, and .gitignore (never overwrites existing files)
+  agent-workflow runbook                           Print the canonical agent runbook (RUNBOOK.md)
   agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
   agent-workflow list   [--workflows-dir <dir>]    List available workflows
   agent-workflow due    [--now <iso>] [--window-minutes <n>] [--json]  List workflows due in the current window (schedules + polling event triggers)
@@ -158,6 +147,11 @@ function usage() {
 }
 
 if (!cmd || cmd === "help") usage();
+
+if (cmd === "runbook") {
+  process.stdout.write(readFileSync(join(PKG_ROOT, "RUNBOOK.md"), "utf8"));
+  process.exit(0);
+}
 
 if (cmd === "init") {
   const target = resolve(arg1 ?? ".");

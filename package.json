@@ -18,6 +18,7 @@
   "files": [
     "src/",
     "SPEC.md",
+    "RUNBOOK.md",
     "AUTHORING.md",
     "workflow.schema.json",
     "trace.schema.json",

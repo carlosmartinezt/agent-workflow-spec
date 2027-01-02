@@ -109,8 +109,9 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 
 | Command | What it does |
 |---|---|
-| `npx agent-workflow init [dir]` | Scaffolds minimal `AGENTS.md`, empty `workflows/`, and `.gitignore` (never overwrites existing files). |
-| `npx agent-workflow doctor` | Fast preflight check (Node >=22.18, config, git, prompt files) before spending tokens. |
+| `npx agent-workflow init [dir]` | Scaffolds minimal `AGENTS.md` (pointing to `runbook`), empty `workflows/`, and `.gitignore` (never overwrites existing files). |
+| `npx agent-workflow runbook` | Prints the canonical agent runbook ([RUNBOOK.md](./RUNBOOK.md)) so every repo shares the same execution loop. |
+| `npx agent-workflow doctor` | Fast preflight and spec-conformance check (Node >=22.18, config, `.gitignore`, Draft 0.2 schema, handlers, prompt files) before spending tokens. |
 | `npx agent-workflow list` | Prints loaded workflows and their step chains (`code` vs `llm`). |
 | `npx agent-workflow due [--now <iso>] [--window-minutes <n>] [--json]` | Evaluates schedule triggers (honoring `timezone`) and `event` triggers with `mode: poll` to list workflows due in the current window (default 60 minutes). |
 | `npx agent-workflow start [name] [--dry] [--trigger <manual\|schedule\|event\|queue>] [--input <file>]` | Creates `workflows/.runs/<runId>/manifest.json` (seeding an optional event payload JSON) and advances until the first LLM step or completion. |

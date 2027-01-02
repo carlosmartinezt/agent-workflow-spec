@@ -278,16 +278,21 @@ test("CLI `agent-workflow due` prints clean message when no workflows are due", 
   assert.match(res.stdout, /No workflows due/);
 });
 
-test("init AGENTS.md template documents ephemeral dispatcher, zero-token triggers, repo source of truth, agent-workflow due, noop, and trace export", (t) => {
+test("init AGENTS.md delegates to runbook, and runbook documents ephemeral dispatcher, zero-token triggers, repo source of truth, agent-workflow due, noop, and trace export", (t) => {
   const target = mkdtempSync(join(tmpdir(), "agent-workflow-init-due-"));
   t.after(() => rmSync(target, { recursive: true, force: true }));
   const res = spawnSync(process.execPath, [cli, "init", target], { encoding: "utf8" });
   assert.equal(res.status, 0, res.stderr);
   const agents = readFileSync(join(target, "AGENTS.md"), "utf8");
-  assert.match(agents, /agent-workflow due/);
-  assert.match(agents, /ephemeral/i);
-  assert.match(agents, /zero-token triggers/i);
-  assert.match(agents, /single source of truth/i);
-  assert.match(agents, /noop/);
-  assert.match(agents, /traceWebhook/);
+  assert.match(agents, /agent-workflow runbook/);
+
+  const runbookRes = spawnSync(process.execPath, [cli, "runbook"], { encoding: "utf8" });
+  assert.equal(runbookRes.status, 0, runbookRes.stderr);
+  const runbook = runbookRes.stdout;
+  assert.match(runbook, /agent-workflow due/);
+  assert.match(runbook, /ephemeral/i);
+  assert.match(runbook, /zero-token triggers/i);
+  assert.match(runbook, /single source of truth/i);
+  assert.match(runbook, /noop/);
+  assert.match(runbook, /traceWebhook/);
 });

@@ -16,6 +16,7 @@ export {
   cleanupWorkspace,
   runFactoryLoop,
   runDoctor,
+  validateWorkflowSpec,
   startRun,
   advanceRun,
   verifyLlmGate,

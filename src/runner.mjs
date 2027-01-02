@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { randomUUID } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseCron } from "./due.mjs";
 import { checkCommand, checkJsonFields, combineGates, evaluateDeclarativeGates } from "./gate.mjs";
 import {
   checkTraceWebhookUrl,
@@ -166,6 +167,8 @@ async function loadYamlWorkflow(filePath, baseDir) {
       requiredFields: s.requiredFields ?? s.required,
       gates: Array.isArray(s.gates) ? s.gates : undefined,
       escalation: s.escalation,
+      _hasRun: typeof s.run === "string" && s.run.length > 0,
+      _hasPrompt: typeof (s.prompt ?? s.promptFile) === "string" && (s.prompt ?? s.promptFile).length > 0,
     };
     if (typeof s.run === "string") {
       const { fn, error } = await resolveModuleFunction(s.run, baseDir);
@@ -392,6 +395,139 @@ function makeContext(config, manifest, wf, step) {
   };
 }
 
+const VALID_ESCALATION_TRIGGERS = new Set(["manual", "schedule", "scheduled", "event", "queue", "default"]);
+
+function validateEscalationTarget(target, label, errors) {
+  if (typeof target === "string") {
+    if (!target.trim()) errors.push(`${label} must be a non-empty string`);
+    return;
+  }
+  if (!target || typeof target !== "object" || Array.isArray(target)) {
+    errors.push(`${label} must be a string or { channel, to? } object`);
+    return;
+  }
+  if (typeof target.channel !== "string" || !target.channel.trim()) {
+    errors.push(`${label}.channel must be a non-empty string`);
+  }
+  if (target.to !== undefined) {
+    const validTo =
+      (typeof target.to === "string" && target.to.trim().length > 0) ||
+      (Array.isArray(target.to) && target.to.length > 0 && target.to.every((x) => typeof x === "string" && x.trim().length > 0));
+    if (!validTo) errors.push(`${label}.to must be a non-empty string or non-empty array of strings`);
+  }
+  for (const deprecated of ["recipient", "target"]) {
+    if (deprecated in target) {
+      errors.push(`${label}.${deprecated} is not in the spec schema; use "${label}.to" instead`);
+    }
+  }
+}
+
+function validateEscalationConfig(esc, label, errors) {
+  if (esc == null) return;
+  if (typeof esc === "string") {
+    validateEscalationTarget(esc, label, errors);
+    return;
+  }
+  if (typeof esc !== "object" || Array.isArray(esc)) {
+    errors.push(`${label} must be a string or object`);
+    return;
+  }
+  if ("channel" in esc) {
+    validateEscalationTarget(esc, label, errors);
+    return;
+  }
+  const keys = Object.keys(esc);
+  if (keys.length === 0) {
+    errors.push(`${label} must specify a channel or at least one trigger key`);
+    return;
+  }
+  for (const key of keys) {
+    if (!VALID_ESCALATION_TRIGGERS.has(key)) {
+      errors.push(`${label}.${key} is not a valid trigger key (expected manual, schedule, event, queue, or default)`);
+      continue;
+    }
+    validateEscalationTarget(esc[key], `${label}.${key}`, errors);
+  }
+}
+
+/** Validate a loaded workflow against Agent Workflow Specification Draft 0.2. */
+export function validateWorkflowSpec(wf) {
+  const errors = [];
+  if (wf.schedule !== undefined || wf.timezone !== undefined) {
+    errors.push("Top-level schedule/timezone is deprecated; use triggers: [{ type: schedule, cron, timezone }]");
+  }
+  if (wf.triggers !== undefined) {
+    if (!Array.isArray(wf.triggers)) {
+      errors.push("triggers must be an array");
+    } else {
+      for (let i = 0; i < wf.triggers.length; i++) {
+        const t = wf.triggers[i];
+        const prefix = `triggers[${i}]`;
+        if (!t || typeof t !== "object" || !VALID_TRIGGERS.has(t.type)) {
+          errors.push(`${prefix}.type must be one of manual, schedule, event, queue`);
+          continue;
+        }
+        if (t.type === "schedule") {
+          if (typeof t.cron !== "string" || !t.cron.trim()) {
+            errors.push(`${prefix}.cron is required for schedule triggers`);
+          } else {
+            try {
+              parseCron(t.cron);
+            } catch (err) {
+              errors.push(`${prefix}.cron: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }
+          if (t.timezone !== undefined) {
+            try {
+              new Intl.DateTimeFormat("en-US", { timeZone: String(t.timezone) });
+            } catch {
+              errors.push(`${prefix}.timezone "${t.timezone}" is not a valid IANA timezone`);
+            }
+          }
+        } else if (t.type === "event") {
+          if (t.mode !== undefined && t.mode !== "push" && t.mode !== "poll") {
+            errors.push(`${prefix}.mode must be "push" or "poll"`);
+          }
+        } else if (t.type === "queue") {
+          if (t.pollSeconds !== undefined && (typeof t.pollSeconds !== "number" || t.pollSeconds < 1)) {
+            errors.push(`${prefix}.pollSeconds must be a number >= 1`);
+          }
+        }
+      }
+    }
+  }
+
+  validateEscalationConfig(wf.escalation, "escalation", errors);
+
+  for (const step of wf.steps ?? []) {
+    if (wf._sourceFile) {
+      if (step._hasRun && step._hasPrompt) {
+        errors.push(`step "${step.id}" cannot set both run and prompt`);
+      } else if (!step._hasRun && !step._hasPrompt) {
+        errors.push(`step "${step.id}" must set either run or prompt`);
+      }
+    }
+    validateEscalationConfig(step.escalation, `steps.${step.id}.escalation`, errors);
+  }
+
+  return errors;
+}
+
+function gitignoreCoversRunsDir(content, runsDir) {
+  const normalized = runsDir.replace(/^\.\//, "").replace(/\/+$/, "");
+  const lines = content
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"));
+  const candidates = new Set([normalized, `${normalized}/`, `/${normalized}`, `/${normalized}/`]);
+  if (normalized === DEFAULT_RUNS_DIR) {
+    candidates.add(".runs");
+    candidates.add(".runs/");
+    candidates.add("**/.runs/");
+  }
+  return lines.some((line) => candidates.has(line));
+}
+
 /** Preflight check before spending any LLM tokens. */
 export function runDoctor(workflows, config = loadConfig()) {
   const checks = [];
@@ -410,6 +546,22 @@ export function runDoctor(workflows, config = loadConfig()) {
   }
 
   checks.push(checkCommand("git_available", "git", ["--version"]));
+
+  const runsDirRel = config.runsDir ?? DEFAULT_RUNS_DIR;
+  const runsDirFromCwd = relative(resolve("."), resolve(runsDirRel));
+  const runsDirInsideRepo = runsDirFromCwd !== "" && !runsDirFromCwd.startsWith("..");
+  const gitignorePath = resolve(".gitignore");
+  const hasGitDir = existsSync(resolve(".git"));
+  if (runsDirInsideRepo && (existsSync(gitignorePath) || hasGitDir)) {
+    const ignored = existsSync(gitignorePath) && gitignoreCoversRunsDir(readFileSync(gitignorePath, "utf8"), runsDirFromCwd);
+    checks.push({
+      name: "gitignore",
+      passed: ignored,
+      detail: ignored
+        ? `.gitignore ignores ${runsDirFromCwd}/`
+        : `Add ${runsDirFromCwd.replace(/\/+$/, "")}/ to .gitignore so runner state is not committed`,
+    });
+  }
 
   const webhook = resolveTraceWebhook(config);
   if (webhook) {
@@ -450,6 +602,13 @@ export function runDoctor(workflows, config = loadConfig()) {
   });
 
   for (const wf of wfList) {
+    const specErrors = validateWorkflowSpec(wf);
+    checks.push({
+      name: `spec:${wf.name}`,
+      passed: specErrors.length === 0,
+      detail: specErrors.length === 0 ? "Conforms to Agent Workflow Spec (Draft 0.2)" : specErrors.join("; "),
+    });
+
     for (const step of wf.steps) {
       const kind = stepKind(step);
       if (kind === "llm") {
