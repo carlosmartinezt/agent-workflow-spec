@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Agent Workflow Specification Draft 0.1",
+  "title": "Agent Workflow Specification Draft 0.2",
   "type": "object",
   "required": ["name", "steps"],
   "properties": {
@@ -16,11 +16,13 @@
         "type": "object",
         "required": ["type"],
         "properties": {
-          "type": { "enum": ["manual", "schedule", "event"] },
+          "type": { "enum": ["manual", "schedule", "event", "queue"] },
           "cron": { "type": "string", "minLength": 1 },
           "timezone": { "type": "string", "minLength": 1 },
           "source": { "type": "string", "minLength": 1 },
-          "mode": { "enum": ["push", "poll"] }
+          "mode": { "enum": ["push", "poll"] },
+          "pollSeconds": { "type": "number", "minimum": 1 },
+          "stopWhenEmpty": { "type": "boolean", "default": true }
         },
         "allOf": [
           {
@@ -35,6 +37,31 @@
             }
           }
         ]
+      }
+    },
+    "concurrency": {
+      "type": "object",
+      "properties": {
+        "policy": { "enum": ["skip", "queue", "parallel"], "default": "skip" },
+        "maxConcurrent": { "type": "integer", "minimum": 1, "default": 1 },
+        "countPaused": { "type": "boolean" }
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "properties": {
+        "mode": { "enum": ["shared", "worktree", "branch"], "default": "shared" },
+        "baseRef": { "type": "string", "minLength": 1, "default": "HEAD" },
+        "branchPrefix": { "type": "string", "minLength": 1, "default": "factory/" },
+        "cleanup": { "enum": ["keep", "merged-only"], "default": "keep" }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "maxRunsPerDay": { "type": "integer", "minimum": 1 },
+        "maxConsecutiveFailures": { "type": "integer", "minimum": 1 },
+        "cooldownSeconds": { "type": "number", "minimum": 0 }
       }
     },
     "escalation": {
@@ -120,6 +147,7 @@
             "schedule": { "$ref": "#/$defs/escalationTarget" },
             "scheduled": { "$ref": "#/$defs/escalationTarget" },
             "event": { "$ref": "#/$defs/escalationTarget" },
+            "queue": { "$ref": "#/$defs/escalationTarget" },
             "default": { "$ref": "#/$defs/escalationTarget" }
           }
         }

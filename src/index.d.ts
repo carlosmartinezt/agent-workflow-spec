@@ -1,5 +1,24 @@
 export type StepStatus = "pass" | "fail" | "needs_input" | "noop";
-export type RunTrigger = "manual" | "schedule" | "event";
+export type RunTrigger = "manual" | "schedule" | "event" | "queue";
+
+export interface ConcurrencyConfig {
+  policy?: "skip" | "queue" | "parallel";
+  maxConcurrent?: number;
+  countPaused?: boolean;
+}
+
+export interface WorkspaceConfig {
+  mode?: "shared" | "worktree" | "branch";
+  baseRef?: string;
+  branchPrefix?: string;
+  cleanup?: "keep" | "merged-only";
+}
+
+export interface LimitsConfig {
+  maxRunsPerDay?: number;
+  maxConsecutiveFailures?: number;
+  cooldownSeconds?: number;
+}
 
 export interface EscalationTarget {
   channel: string;
@@ -16,6 +35,7 @@ export type EscalationConfig =
       /** @deprecated Use `schedule`. */
       scheduled?: string | EscalationTarget;
       event?: string | EscalationTarget;
+      queue?: string | EscalationTarget;
       default?: string | EscalationTarget;
     };
 
@@ -79,7 +99,7 @@ export interface TraceDocument {
     workflow: string;
     status: string;
     dry_run: boolean;
-    trigger: "manual" | "schedule" | "event" | "scheduled";
+    trigger: "manual" | "schedule" | "event" | "queue" | "scheduled";
     runner: string | null;
     git_sha: string | null;
     started_at: string;
@@ -115,11 +135,13 @@ export interface TraceDocument {
 }
 
 export interface TriggerDef {
-  type: "manual" | "schedule" | "event";
+  type: "manual" | "schedule" | "event" | "queue";
   cron?: string;
   timezone?: string;
   source?: string;
   mode?: "push" | "poll";
+  pollSeconds?: number;
+  stopWhenEmpty?: boolean;
   [key: string]: unknown;
 }
 
@@ -141,6 +163,10 @@ export interface WorkflowConfig {
   model?: string;
   usage?: StepUsage;
   escalation?: EscalationConfig;
+  concurrency?: ConcurrencyConfig;
+  workspace?: WorkspaceConfig;
+  limits?: LimitsConfig;
+  repoDir?: string;
   traceStore?: TraceStoreConfig | string | false;
   traceWebhook?: TraceWebhookConfig | string | false;
   scope?: {
@@ -160,6 +186,16 @@ export interface HumanInput {
 export interface StepContext {
   runId: string;
   runDir: string;
+  workDir: string;
+  branch: string | null;
+  workspace: {
+    mode: "shared" | "worktree" | "branch";
+    workDir: string;
+    branch: string | null;
+    baseRef?: string;
+    cleanup?: "keep" | "merged-only";
+    dryRun?: boolean;
+  };
   config: WorkflowConfig;
   dryRun: boolean;
   trigger: RunTrigger;
@@ -200,6 +236,9 @@ export interface WorkflowDef {
   schedule?: string;
   timezone?: string;
   triggers?: TriggerDef[];
+  concurrency?: ConcurrencyConfig;
+  workspace?: WorkspaceConfig;
+  limits?: LimitsConfig;
   escalation?: EscalationConfig;
   steps: StepDef[];
 }
@@ -207,9 +246,18 @@ export interface WorkflowDef {
 export interface RunManifest {
   runId: string;
   workflow: string;
-  status: "running" | "waiting_for_llm" | "needs_input" | "done" | "failed";
+  status: "running" | "waiting_for_llm" | "needs_input" | "done" | "noop" | "failed";
   dryRun: boolean;
   trigger?: RunTrigger;
+  itemKey?: string;
+  workspace?: {
+    mode: "shared" | "worktree" | "branch";
+    workDir: string;
+    branch: string | null;
+    baseRef?: string;
+    cleanup?: "keep" | "merged-only";
+    dryRun?: boolean;
+  };
   inputArtifact?: string;
   runner?: string;
   gitSha?: string;
@@ -360,3 +408,65 @@ export function openViewerStore(options?: { databaseUrl?: string; sqlitePath?: s
 export function createViewerServer(options: { store: ViewerStore; token?: string | null }): import("node:http").Server;
 export function evaluateDueWorkflows(workflows: Record<string, WorkflowDef>, options?: DueOptions): DueResult;
 export function matchesCron(cronOrExpr: string | object, date: Date, timeZone?: string): boolean;
+
+export function resolveConcurrency(wf: WorkflowDef, config?: WorkflowConfig): Required<ConcurrencyConfig>;
+export function resolveWorkspaceConfig(wf: WorkflowDef, config?: WorkflowConfig): Required<WorkspaceConfig>;
+export function resolveLimits(wf: WorkflowDef, config?: WorkflowConfig): {
+  maxRunsPerDay: number | null;
+  maxConsecutiveFailures: number | null;
+  cooldownSeconds: number | null;
+};
+export function checkConcurrency(
+  wf: WorkflowDef,
+  config?: WorkflowConfig,
+  options?: { itemKey?: string | null; excludeRunId?: string | null },
+): {
+  allowed: boolean;
+  policy: "skip" | "queue" | "parallel";
+  maxConcurrent: number;
+  countPaused: boolean;
+  activeRuns: string[];
+  pausedRuns: string[];
+  reason: "max_concurrent" | "duplicate_item" | null;
+  duplicateRunId?: string;
+  itemKey?: string;
+};
+export function checkLimits(
+  wf: WorkflowDef,
+  config?: WorkflowConfig,
+  options?: { now?: number; trigger?: RunTrigger; record?: boolean },
+): {
+  allowed: boolean;
+  reason: "circuit_breaker" | "daily_cap" | "cooldown" | null;
+  consecutiveFailures?: number;
+  maxConsecutiveFailures?: number;
+  runsToday?: number;
+  maxRunsPerDay?: number;
+  remainingSeconds?: number;
+  cooldownSeconds?: number;
+  escalation?: EscalationTarget | null;
+  stats: { runsToday: number; lastStartedAt: string | null; consecutiveFailures: number };
+};
+export function cleanupWorkspace(
+  wf: WorkflowDef,
+  manifest: RunManifest,
+  config?: WorkflowConfig,
+): { cleaned: boolean; reason: string };
+export function runFactoryLoop(
+  wf: WorkflowDef,
+  options?: { dryRun?: boolean; trigger?: RunTrigger; maxRuns?: number; watch?: boolean; pollSeconds?: number },
+  config?: WorkflowConfig,
+): Promise<Record<string, unknown>>;
+export function traceFactoryEvent(
+  config: WorkflowConfig,
+  event: { workflow: string; eventType: string; timestamp?: string; detail?: unknown },
+): void;
+export function listFactoryEvents(
+  config?: WorkflowConfig,
+  options?: { workflow?: string; limit?: number },
+): Array<{ id: number; workflow: string; eventType: string; timestamp: string; detail: unknown }>;
+export function getWorkflowLimitStats(
+  config?: WorkflowConfig,
+  workflow?: string,
+  options?: { now?: number },
+): { runsToday: number; lastStartedAt: string | null; consecutiveFailures: number };

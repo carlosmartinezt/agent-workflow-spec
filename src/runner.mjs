@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, relative, resolve } from "node:path";
@@ -6,9 +7,11 @@ import { checkCommand, checkJsonFields, combineGates, evaluateDeclarativeGates }
 import {
   checkTraceWebhookUrl,
   detectGitSha,
+  getWorkflowLimitStats,
   pushRunTrace,
   resolveTraceWebhook,
   traceEvent,
+  traceFactoryEvent,
   traceRunStarted,
   traceRunUpdated,
   traceStepFinish,
@@ -27,16 +30,61 @@ const DEFAULT_CONFIG = {
 const WORKFLOW_EXT = /\.(ts|mts|mjs|js)$/;
 const YAML_EXT = /\.(yaml|yml)$/;
 const IDENTIFIER_RE = /^[a-z0-9][a-z0-9_-]*$/;
-const VALID_TRIGGERS = new Set(["manual", "schedule", "event"]);
+const VALID_TRIGGERS = new Set(["manual", "schedule", "event", "queue"]);
+const VALID_CONCURRENCY_POLICIES = new Set(["skip", "queue", "parallel"]);
+const VALID_WORKSPACE_MODES = new Set(["shared", "worktree", "branch"]);
+const VALID_WORKSPACE_CLEANUP = new Set(["keep", "merged-only"]);
 
 function normalizeTrigger(raw) {
   if (raw == null || raw === "") return "manual";
   const value = String(raw).trim().toLowerCase();
   if (value === "scheduled") return "schedule";
   if (!VALID_TRIGGERS.has(value)) {
-    throw new Error(`Invalid trigger "${raw}". Expected one of: manual, schedule, event.`);
+    throw new Error(`Invalid trigger "${raw}". Expected one of: manual, schedule, event, queue.`);
   }
   return value;
+}
+
+/** Resolve workspace isolation configuration (workflow > config > shared default). */
+export function resolveWorkspaceConfig(wf, config = {}) {
+  const raw = { ...(config?.workspace ?? {}), ...(wf?.workspace ?? {}) };
+  const mode = raw.mode ?? "shared";
+  if (!VALID_WORKSPACE_MODES.has(mode)) {
+    throw new Error(`Invalid workspace.mode "${mode}". Expected one of: shared, worktree, branch.`);
+  }
+  const cleanup = raw.cleanup ?? "keep";
+  if (!VALID_WORKSPACE_CLEANUP.has(cleanup)) {
+    throw new Error(`Invalid workspace.cleanup "${cleanup}". Expected one of: keep, merged-only.`);
+  }
+  return {
+    mode,
+    baseRef: raw.baseRef ?? "HEAD",
+    branchPrefix: raw.branchPrefix ?? "factory/",
+    cleanup,
+  };
+}
+
+/** Resolve concurrency policy (workflow > config > safe defaults). */
+export function resolveConcurrency(wf, config = {}) {
+  const ws = resolveWorkspaceConfig(wf, config);
+  const raw = { ...(config?.concurrency ?? {}), ...(wf?.concurrency ?? {}) };
+  const policy = raw.policy ?? "skip";
+  if (!VALID_CONCURRENCY_POLICIES.has(policy)) {
+    throw new Error(`Invalid concurrency.policy "${policy}". Expected one of: skip, queue, parallel.`);
+  }
+  const maxConcurrent = raw.maxConcurrent != null ? Math.max(1, Number(raw.maxConcurrent)) : 1;
+  const countPaused = typeof raw.countPaused === "boolean" ? raw.countPaused : ws.mode === "shared";
+  return { policy, maxConcurrent, countPaused };
+}
+
+/** Resolve factory limits and circuit-breaker guardrails (workflow > config). */
+export function resolveLimits(wf, config = {}) {
+  const raw = { ...(config?.limits ?? {}), ...(wf?.limits ?? {}) };
+  return {
+    maxRunsPerDay: parseOptionalNumber(raw.maxRunsPerDay),
+    maxConsecutiveFailures: parseOptionalNumber(raw.maxConsecutiveFailures),
+    cooldownSeconds: parseOptionalNumber(raw.cooldownSeconds),
+  };
 }
 
 /** Resolve the escalation target for a step and trigger mode (step > workflow > config). */
@@ -134,6 +182,9 @@ async function loadYamlWorkflow(filePath, baseDir) {
     schedule: raw.schedule,
     timezone: raw.timezone,
     triggers: Array.isArray(raw.triggers) ? raw.triggers : undefined,
+    concurrency: raw.concurrency && typeof raw.concurrency === "object" ? raw.concurrency : undefined,
+    workspace: raw.workspace && typeof raw.workspace === "object" ? raw.workspace : undefined,
+    limits: raw.limits && typeof raw.limits === "object" ? raw.limits : undefined,
     escalation: raw.escalation,
     steps,
     _baseDir: baseDir,
@@ -292,9 +343,14 @@ export function recordHumanInput(wf, runId, answer, config = loadConfig()) {
 function makeContext(config, manifest, wf, step) {
   const runDir = resolve(config.runsDir ?? "runs", manifest.runId);
   const trigger = manifest.trigger ?? "manual";
+  const workDir = manifest.workspace?.workDir ?? resolve(".");
+  const branch = manifest.workspace?.branch ?? null;
   return {
     runId: manifest.runId,
     runDir,
+    workDir,
+    branch,
+    workspace: manifest.workspace ?? { mode: "shared", workDir, branch: null },
     config,
     dryRun: manifest.dryRun,
     trigger,
@@ -392,6 +448,24 @@ export function runDoctor(workflows, config = loadConfig()) {
         });
       }
     }
+    try {
+      const ws = resolveWorkspaceConfig(wf, config);
+      const cc = resolveConcurrency(wf, config);
+      resolveLimits(wf, config);
+      if (wf.workspace || wf.concurrency || wf.limits) {
+        checks.push({
+          name: `factory:${wf.name}`,
+          passed: true,
+          detail: `workspace=${ws.mode} (${ws.cleanup}), concurrency=${cc.policy}(max=${cc.maxConcurrent}, countPaused=${cc.countPaused})`,
+        });
+      }
+    } catch (err) {
+      checks.push({
+        name: `factory:${wf.name}`,
+        passed: false,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   const res = combineGates(checks);
@@ -401,6 +475,201 @@ export function runDoctor(workflows, config = loadConfig()) {
   return res.passed;
 }
 
+function sanitizeBranchSuffix(raw) {
+  return String(raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60) || "run";
+}
+
+function gitRun(args, cwd) {
+  return execFileSync("git", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    ...(cwd ? { cwd } : {}),
+  }).trim();
+}
+
+function prepareWorkspace(wf, runId, dryRun, config) {
+  const ws = resolveWorkspaceConfig(wf, config);
+  const repoDir = resolve(config?.repoDir ?? ".");
+  if (ws.mode === "shared") return null;
+
+  const branch = `${ws.branchPrefix}${sanitizeBranchSuffix(runId)}`;
+  const runDir = resolve(config.runsDir ?? "runs", runId);
+
+  if (ws.mode === "worktree") {
+    const workDir = join(runDir, "worktree");
+    if (dryRun) {
+      return { mode: "worktree", workDir: repoDir, plannedWorkDir: workDir, branch, baseRef: ws.baseRef, cleanup: ws.cleanup, dryRun: true };
+    }
+    mkdirSync(runDir, { recursive: true });
+    gitRun(["worktree", "add", "-b", branch, workDir, ws.baseRef], repoDir);
+    return { mode: "worktree", workDir, repoDir, branch, baseRef: ws.baseRef, cleanup: ws.cleanup };
+  }
+
+  // mode === "branch"
+  if (dryRun) {
+    return { mode: "branch", workDir: repoDir, branch, baseRef: ws.baseRef, cleanup: ws.cleanup, dryRun: true };
+  }
+  gitRun(["checkout", "-b", branch, ws.baseRef], repoDir);
+  return { mode: "branch", workDir: repoDir, repoDir, branch, baseRef: ws.baseRef, cleanup: ws.cleanup };
+}
+
+/**
+ * Safely clean up an isolated git worktree/branch only when cleanup === "merged-only",
+ * the worktree is clean, and its branch is already an ancestor of baseRef.
+ * Never force-deletes unmerged work.
+ */
+export function cleanupWorkspace(wf, manifest, config = loadConfig()) {
+  const ws = manifest?.workspace;
+  if (!ws || ws.mode !== "worktree" || ws.dryRun || ws.cleanup !== "merged-only") {
+    return { cleaned: false, reason: "skipped" };
+  }
+  if (!existsSync(ws.workDir)) {
+    return { cleaned: false, reason: "missing" };
+  }
+  const repoDir = ws.repoDir ?? resolve(config?.repoDir ?? ".");
+  try {
+    const dirty = gitRun(["status", "--porcelain"], ws.workDir);
+    if (dirty) {
+      traceEvent(config, manifest, {
+        eventType: "workspace.kept",
+        timestamp: nowIso(),
+        detail: { reason: "dirty", workDir: ws.workDir, branch: ws.branch },
+      });
+      return { cleaned: false, reason: "dirty" };
+    }
+    execFileSync("git", ["merge-base", "--is-ancestor", ws.branch, ws.baseRef], {
+      cwd: repoDir,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+  } catch {
+    traceEvent(config, manifest, {
+      eventType: "workspace.kept",
+      timestamp: nowIso(),
+      detail: { reason: "unmerged", workDir: ws.workDir, branch: ws.branch, baseRef: ws.baseRef },
+    });
+    return { cleaned: false, reason: "unmerged" };
+  }
+
+  gitRun(["worktree", "remove", ws.workDir], repoDir);
+  gitRun(["branch", "-d", ws.branch], repoDir);
+  traceEvent(config, manifest, {
+    eventType: "workspace.cleaned",
+    timestamp: nowIso(),
+    detail: { workDir: ws.workDir, branch: ws.branch },
+  });
+  return { cleaned: true, reason: "merged" };
+}
+
+/** Check whether a new run of wf is allowed under its concurrency policy and itemKey dedupe. */
+export function checkConcurrency(wf, config = loadConfig(), { itemKey = null, excludeRunId = null } = {}) {
+  const { policy, maxConcurrent, countPaused } = resolveConcurrency(wf, config);
+  const runs = listRuns(config).filter((m) => m.workflow === wf.name && m.runId !== excludeRunId);
+  const runningRuns = runs.filter((m) => m.status === "running" || m.status === "waiting_for_llm");
+  const pausedRuns = runs.filter((m) => m.status === "needs_input");
+  const activeRuns = countPaused ? [...runningRuns, ...pausedRuns] : runningRuns;
+
+  if (itemKey) {
+    const duplicate = [...runningRuns, ...pausedRuns].find((m) => m.itemKey === itemKey);
+    if (duplicate) {
+      return {
+        allowed: false,
+        policy,
+        maxConcurrent,
+        countPaused,
+        activeRuns: activeRuns.map((m) => m.runId),
+        pausedRuns: pausedRuns.map((m) => m.runId),
+        reason: "duplicate_item",
+        duplicateRunId: duplicate.runId,
+        itemKey,
+      };
+    }
+  }
+
+  const allowed = activeRuns.length < maxConcurrent;
+  return {
+    allowed,
+    policy,
+    maxConcurrent,
+    countPaused,
+    activeRuns: activeRuns.map((m) => m.runId),
+    pausedRuns: pausedRuns.map((m) => m.runId),
+    reason: allowed ? null : "max_concurrent",
+  };
+}
+
+/** Check daily run cap, cooldown, and consecutive-failure circuit breaker using traces.sqlite. */
+export function checkLimits(wf, config = loadConfig(), { now = Date.now(), trigger = "queue", record = true } = {}) {
+  const limits = resolveLimits(wf, config);
+  const stats = getWorkflowLimitStats(config, wf.name, { now });
+  const timestamp = new Date(now).toISOString();
+
+  if (limits.maxConsecutiveFailures != null && limits.maxConsecutiveFailures > 0 && stats.consecutiveFailures >= limits.maxConsecutiveFailures) {
+    const escalation = resolveEscalation(wf, undefined, trigger, config);
+    if (record) {
+      traceFactoryEvent(config, {
+        workflow: wf.name,
+        eventType: "limit.circuit_breaker",
+        timestamp,
+        detail: { consecutiveFailures: stats.consecutiveFailures, maxConsecutiveFailures: limits.maxConsecutiveFailures, trigger, escalation },
+      });
+    }
+    return {
+      allowed: false,
+      reason: "circuit_breaker",
+      consecutiveFailures: stats.consecutiveFailures,
+      maxConsecutiveFailures: limits.maxConsecutiveFailures,
+      escalation,
+      stats,
+    };
+  }
+
+  if (limits.maxRunsPerDay != null && limits.maxRunsPerDay > 0 && stats.runsToday >= limits.maxRunsPerDay) {
+    if (record) {
+      traceFactoryEvent(config, {
+        workflow: wf.name,
+        eventType: "limit.daily_cap",
+        timestamp,
+        detail: { runsToday: stats.runsToday, maxRunsPerDay: limits.maxRunsPerDay },
+      });
+    }
+    return {
+      allowed: false,
+      reason: "daily_cap",
+      runsToday: stats.runsToday,
+      maxRunsPerDay: limits.maxRunsPerDay,
+      stats,
+    };
+  }
+
+  if (limits.cooldownSeconds != null && limits.cooldownSeconds > 0 && stats.lastStartedAt) {
+    const elapsedSec = (now - Date.parse(stats.lastStartedAt)) / 1000;
+    if (Number.isFinite(elapsedSec) && elapsedSec < limits.cooldownSeconds) {
+      const remainingSeconds = Math.ceil(limits.cooldownSeconds - elapsedSec);
+      if (record) {
+        traceFactoryEvent(config, {
+          workflow: wf.name,
+          eventType: "limit.cooldown",
+          timestamp,
+          detail: { remainingSeconds, cooldownSeconds: limits.cooldownSeconds, lastStartedAt: stats.lastStartedAt },
+        });
+      }
+      return {
+        allowed: false,
+        reason: "cooldown",
+        remainingSeconds,
+        cooldownSeconds: limits.cooldownSeconds,
+        stats,
+      };
+    }
+  }
+
+  return { allowed: true, reason: null, stats };
+}
+
 /** Create a new run folder + manifest and return the manifest. */
 export function startRun(wf, dryRun, config = loadConfig()) {
   const runId = makeRunId(wf.name);
@@ -408,6 +677,7 @@ export function startRun(wf, dryRun, config = loadConfig()) {
   const trigger = normalizeTrigger(config?.trigger ?? process.env.AGENT_WORKFLOW_TRIGGER);
   const runner = config?.runner ?? process.env.AGENT_WORKFLOW_RUNNER ?? undefined;
   const gitSha = detectGitSha() ?? undefined;
+  const workspace = prepareWorkspace(wf, runId, dryRun, config);
 
   let inputArtifact;
   if (config?.inputPath) {
@@ -432,6 +702,7 @@ export function startRun(wf, dryRun, config = loadConfig()) {
     status: "running",
     dryRun,
     trigger,
+    ...(workspace ? { workspace } : {}),
     ...(inputArtifact ? { inputArtifact } : {}),
     ...(runner ? { runner } : {}),
     ...(gitSha ? { gitSha } : {}),
@@ -442,7 +713,17 @@ export function startRun(wf, dryRun, config = loadConfig()) {
     envelopes: {},
   };
   saveManifest(config, manifest);
-  traceRunStarted(config, manifest, inputArtifact ? { inputArtifact } : {});
+  traceRunStarted(config, manifest, {
+    ...(inputArtifact ? { inputArtifact } : {}),
+    ...(workspace ? { workspace: { mode: workspace.mode, branch: workspace.branch, baseRef: workspace.baseRef } } : {}),
+  });
+  if (workspace && !workspace.dryRun) {
+    traceEvent(config, manifest, {
+      eventType: "workspace.created",
+      timestamp: startedAt,
+      detail: { mode: workspace.mode, workDir: workspace.workDir, branch: workspace.branch, baseRef: workspace.baseRef },
+    });
+  }
   return manifest;
 }
 
@@ -462,10 +743,10 @@ async function runStepGate(step, ctx) {
   return checks;
 }
 
-/** Advance a run deterministically until the next LLM step, needs_input, failure, or completion. */
+/** Advance a run deterministically until the next LLM step, needs_input, noop, failure, or completion. */
 export async function advanceRun(wf, runId, config = loadConfig()) {
   const manifest = loadManifest(config, runId);
-  if (manifest.status === "needs_input" || manifest.status === "done") return manifest;
+  if (manifest.status === "needs_input" || manifest.status === "done" || manifest.status === "noop") return manifest;
 
   while (manifest.currentStepIndex < wf.steps.length) {
     const step = wf.steps[manifest.currentStepIndex];
@@ -506,6 +787,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
             inputPath,
             ...(inputPaths.length > 1 ? { inputPaths } : {}),
             outputPath,
+            ...(manifest.workspace ? { workDir: ctx.workDir, branch: ctx.branch } : {}),
             humanInput: ctx.humanInput,
             requiredFields: step.requiredFields ?? [],
             nextCommand: `npx agent-workflow gate ${step.id} ${manifest.runId}`,
@@ -561,6 +843,50 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
     }
 
     const envelope = { ...result, step: step.id, timestamp: nowIso() };
+    envelope.evidence ??= [];
+
+    if (envelope.status === "noop") {
+      manifest.status = "noop";
+      manifest.envelopes[step.id] = envelope;
+      saveManifest(config, manifest);
+      traceStepFinish(config, manifest, {
+        stepId: step.id,
+        attemptId: started?.attemptId,
+        kind: "code",
+        status: "noop",
+        endedAt: envelope.timestamp,
+        summary: envelope.summary,
+        artifactPath: outputPath,
+      });
+      traceEvent(config, manifest, {
+        stepId: step.id,
+        eventType: "run.noop",
+        timestamp: envelope.timestamp,
+        detail: { summary: envelope.summary },
+      });
+      traceRunUpdated(config, manifest, { endedAt: envelope.timestamp, error: null });
+      cleanupWorkspace(wf, manifest, config);
+      await pushRunTrace(config, manifest.runId);
+      console.log(
+        JSON.stringify(
+          { action: "WORKFLOW_NOOP", runId: manifest.runId, workflow: wf.name, step: step.id, summary: envelope.summary },
+          null,
+          2,
+        ),
+      );
+      return manifest;
+    }
+
+    const claimedKey = envelope.itemKey ?? envelope.data?.itemKey;
+    if (claimedKey && !manifest.itemKey) {
+      const dupCheck = checkConcurrency(wf, config, { itemKey: String(claimedKey), excludeRunId: manifest.runId });
+      if (!dupCheck.allowed && dupCheck.reason === "duplicate_item") {
+        envelope.status = "fail";
+        envelope.summary = `Item "${claimedKey}" is already claimed by active run ${dupCheck.duplicateRunId}`;
+      } else {
+        manifest.itemKey = String(claimedKey);
+      }
+    }
 
     if (envelope.status === "needs_input") {
       manifest.status = "needs_input";
@@ -690,6 +1016,7 @@ export async function advanceRun(wf, runId, config = loadConfig()) {
     timestamp: endedAt,
     detail: { completedSteps: manifest.completedSteps },
   });
+  cleanupWorkspace(wf, manifest, config);
   await pushRunTrace(config, manifest.runId);
   console.log(
     JSON.stringify(
@@ -751,10 +1078,11 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
 
   const output = step.outputFile ? ctx.readArtifact(step.outputFile) : {};
   const needsInput = output.status === "needs_input";
+  const isNoop = output.status === "noop";
 
   const envelope = {
     step: step.id,
-    status: needsInput ? "needs_input" : "pass",
+    status: needsInput ? "needs_input" : isNoop ? "noop" : "pass",
     summary: String(output.summary ?? `Completed LLM step ${step.id}`),
     data: output,
     evidence: checks.map((c) => `PASS ${c.name}: ${c.detail}`),
@@ -779,6 +1107,28 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
     outputChars,
     ...usage,
   });
+
+  if (isNoop) {
+    manifest.status = "noop";
+    saveManifest(config, manifest);
+    traceEvent(config, manifest, {
+      stepId: step.id,
+      eventType: "run.noop",
+      timestamp: envelope.timestamp,
+      detail: { summary: envelope.summary },
+    });
+    traceRunUpdated(config, manifest, { endedAt: envelope.timestamp, error: null });
+    cleanupWorkspace(wf, manifest, config);
+    await pushRunTrace(config, manifest.runId);
+    console.log(
+      JSON.stringify(
+        { action: "WORKFLOW_NOOP", runId, workflow: wf.name, step: step.id, summary: envelope.summary },
+        null,
+        2,
+      ),
+    );
+    return manifest;
+  }
 
   if (needsInput) {
     manifest.status = "needs_input";
@@ -846,7 +1196,114 @@ export function listRuns(config = loadConfig()) {
     .filter(Boolean);
 }
 
-const TERMINAL_STATUSES = new Set(["done", "failed"]);
+const TERMINAL_STATUSES = new Set(["done", "failed", "noop"]);
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Deterministic factory loop: drains a backlog/queue workflow while enforcing
+ * concurrency, limits (daily cap, cooldown, circuit breaker), and workspace isolation.
+ * Hands off to the host agent whenever a prompt step or escalation is reached.
+ */
+export async function runFactoryLoop(wf, options = {}, config = loadConfig()) {
+  const dryRun = Boolean(options.dryRun);
+  const trigger = normalizeTrigger(options.trigger ?? "queue");
+  const queueTrigger = wf.triggers?.find((t) => t?.type === "queue");
+  const stopWhenEmpty = options.watch ? false : (queueTrigger?.stopWhenEmpty ?? true);
+  const pollSeconds = Number(options.pollSeconds ?? queueTrigger?.pollSeconds ?? 60);
+  const maxRuns = options.maxRuns != null ? Math.max(1, Number(options.maxRuns)) : 100;
+  const runConfig = { ...config, trigger };
+
+  const runs = [];
+  let iterations = 0;
+
+  while (iterations < maxRuns) {
+    const limitCheck = checkLimits(wf, runConfig, { trigger });
+    if (!limitCheck.allowed) {
+      if (limitCheck.reason === "circuit_breaker") {
+        const out = {
+          action: "FACTORY_PAUSED",
+          workflow: wf.name,
+          reason: "circuit_breaker",
+          consecutiveFailures: limitCheck.consecutiveFailures,
+          maxConsecutiveFailures: limitCheck.maxConsecutiveFailures,
+          trigger,
+          escalation: limitCheck.escalation,
+          runs,
+        };
+        console.error(JSON.stringify(out, null, 2));
+        process.exitCode = 1;
+        return out;
+      }
+      if (limitCheck.reason === "cooldown" && options.watch) {
+        await sleepMs(Math.max(1, limitCheck.remainingSeconds) * 1000);
+        continue;
+      }
+      const out = {
+        action: "FACTORY_LIMIT",
+        workflow: wf.name,
+        reason: limitCheck.reason,
+        ...(limitCheck.runsToday != null ? { runsToday: limitCheck.runsToday, maxRunsPerDay: limitCheck.maxRunsPerDay } : {}),
+        ...(limitCheck.remainingSeconds != null ? { remainingSeconds: limitCheck.remainingSeconds, cooldownSeconds: limitCheck.cooldownSeconds } : {}),
+        runs,
+      };
+      console.log(JSON.stringify(out, null, 2));
+      return out;
+    }
+
+    const concCheck = checkConcurrency(wf, runConfig);
+    if (!concCheck.allowed) {
+      const eventType = concCheck.policy === "queue" ? "concurrency.queued" : "concurrency.skipped";
+      traceFactoryEvent(runConfig, {
+        workflow: wf.name,
+        eventType,
+        detail: { policy: concCheck.policy, activeRuns: concCheck.activeRuns, maxConcurrent: concCheck.maxConcurrent },
+      });
+      if (concCheck.policy === "queue" && options.watch) {
+        await sleepMs(Math.max(1, pollSeconds) * 1000);
+        continue;
+      }
+      const out = {
+        action: "FACTORY_BUSY",
+        workflow: wf.name,
+        policy: concCheck.policy,
+        activeRuns: concCheck.activeRuns,
+        maxConcurrent: concCheck.maxConcurrent,
+        runs,
+      };
+      console.log(JSON.stringify(out, null, 2));
+      return out;
+    }
+
+    const started = startRun(wf, dryRun, runConfig);
+    const manifest = await advanceRun(wf, started.runId, runConfig);
+    runs.push({ runId: manifest.runId, status: manifest.status, ...(manifest.itemKey ? { itemKey: manifest.itemKey } : {}) });
+    iterations += 1;
+
+    if (manifest.status === "waiting_for_llm" || manifest.status === "needs_input") {
+      return { action: manifest.status === "waiting_for_llm" ? "RUN_LLM_STEP" : "NEEDS_INPUT", workflow: wf.name, runId: manifest.runId, runs };
+    }
+
+    if (manifest.status === "noop") {
+      if (!stopWhenEmpty && options.watch && iterations < maxRuns) {
+        await sleepMs(Math.max(1, pollSeconds) * 1000);
+        continue;
+      }
+      const out = { action: "FACTORY_IDLE", workflow: wf.name, reason: "queue_empty", runs };
+      console.log(JSON.stringify(out, null, 2));
+      return out;
+    }
+
+    // Reset exitCode from a failed run so the loop can evaluate maxConsecutiveFailures on the next tick
+    if (manifest.status === "failed") {
+      process.exitCode = 0;
+    }
+  }
+
+  const out = { action: "FACTORY_STOPPED", workflow: wf.name, reason: "max_runs", runs };
+  console.log(JSON.stringify(out, null, 2));
+  return out;
+}
 
 /**
  * Remove old completed/failed run artifact folders from runsDir while keeping
@@ -885,6 +1342,10 @@ export function pruneRuns(
       continue;
     }
     if (!TERMINAL_STATUSES.has(manifest.status)) {
+      activeSkipped.push(entry);
+      continue;
+    }
+    if (manifest.workspace?.mode === "worktree" && !manifest.workspace.dryRun && existsSync(manifest.workspace.workDir)) {
       activeSkipped.push(entry);
       continue;
     }

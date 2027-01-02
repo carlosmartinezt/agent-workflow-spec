@@ -18,10 +18,10 @@
         "workflow": { "type": "string", "minLength": 1 },
         "status": {
           "type": "string",
-          "description": "For example running, waiting_for_llm, needs_input, done, or failed."
+          "description": "For example running, waiting_for_llm, needs_input, done, noop, or failed."
         },
         "dry_run": { "type": "boolean" },
-        "trigger": { "enum": ["manual", "schedule", "event", "scheduled"] },
+        "trigger": { "enum": ["manual", "schedule", "event", "queue", "scheduled"] },
         "runner": { "type": ["string", "null"] },
         "git_sha": { "type": ["string", "null"] },
         "started_at": { "type": "string", "format": "date-time" },
@@ -43,7 +43,7 @@
           "attempt": { "type": "integer", "minimum": 1 },
           "status": {
             "type": "string",
-            "description": "For example running, waiting_for_llm, pass, fail, or needs_input."
+            "description": "For example running, waiting_for_llm, pass, fail, needs_input, or noop."
           },
           "started_at": { "type": "string", "format": "date-time" },
           "ended_at": { "type": ["string", "null"], "format": "date-time" },

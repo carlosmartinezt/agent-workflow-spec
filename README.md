@@ -4,7 +4,7 @@ Agent Workflow lets the AI agent you already use run your recurring work. Each w
 
 It has two parts:
 
-- **The format:** `workflow.yaml` files with ordered steps, triggers (`manual`, `schedule`, or `event`), and escalation rules. See the [spec, Draft 0.1](./SPEC.md).
+- **The format:** `workflow.yaml` files with ordered steps, triggers (`manual`, `schedule`, `event`, or `queue`), escalation rules, and optional software-factory controls (`concurrency`, `workspace`, `limits`). See the [spec, Draft 0.2](./SPEC.md).
 - **The runner:** the `agent-workflow` CLI in this repository. Your agent calls it to run code steps, check each prompt step's output, pause for your input, and record a trace. It has zero dependencies and never calls a model, so it needs no LLM API keys.
 
 ## Who it is for
@@ -111,7 +111,8 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow doctor` | Fast preflight check (Node >=22.18, config, git, prompt files) before spending tokens. |
 | `npx agent-workflow list` | Prints loaded workflows and their step chains (`code` vs `llm`). |
 | `npx agent-workflow due [--now <iso>] [--window-minutes <n>] [--json]` | Evaluates schedule triggers (honoring `timezone`) and `event` triggers with `mode: poll` to list workflows due in the current window (default 60 minutes). |
-| `npx agent-workflow start [name] [--dry] [--trigger <manual\|schedule\|event>] [--input <file>]` | Creates `runs/<runId>/manifest.json` (seeding an optional event payload JSON) and advances until the first LLM step or completion. |
+| `npx agent-workflow start [name] [--dry] [--trigger <manual\|schedule\|event\|queue>] [--input <file>]` | Creates `runs/<runId>/manifest.json` (seeding an optional event payload JSON) and advances until the first LLM step or completion. |
+| `npx agent-workflow loop [name] [--dry] [--max-runs <n>] [--watch] [--poll-seconds <n>]` | Drains a continuous/queue workflow safely, enforcing `concurrency`, `limits` (daily cap, cooldown, circuit breaker), and `workspace` isolation. |
 | `npx agent-workflow gate <stepId> <runId> [--model <name>] [--input-tokens <n>] [--output-tokens <n>] [--cost-usd <n>]` | Verifies an LLM step's output artifact and custom gates deterministically, records usage/estimates, and advances the run. |
 | `npx agent-workflow answer <runId> <answerFile>` | Records a human response from a UTF-8 text file. |
 | `npx agent-workflow next <runId>` | Resumes an interrupted run or one with a recorded answer. |
@@ -121,6 +122,12 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow push-trace [runId] [--all] [--url <url>] [--project <name>]` | Sends the trace document for one run (default: latest) or `--all` recent runs to the trace webhook. |
 | `npx agent-workflow serve [--port <n>]` | Runs the trace viewer: receives trace documents at `POST /ingest` and shows runs in the browser. |
 | `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `runs/traces.sqlite`. |
+
+## Continuous / software-factory mode (Draft 0.2)
+
+Workflows can optionally declare `triggers: [{ type: queue }]`, `concurrency` (`policy: skip | queue | parallel`, `maxConcurrent`, `countPaused`), `workspace` (`mode: shared | worktree | branch`, `baseRef`, `branchPrefix`, `cleanup: keep | merged-only`), and `limits` (`maxRunsPerDay`, `maxConsecutiveFailures`, `cooldownSeconds`) to drain a backlog continuously.
+
+Run `npx agent-workflow loop <workflow> --dry` to preview draining without external side effects. The loop checks `limits` and `concurrency` against `runs/traces.sqlite` and run manifests, isolates each run in its own worktree/branch when configured, stops cleanly on `noop` (empty queue), and trips the circuit breaker (`FACTORY_PAUSED`) with the configured async escalation channel when `maxConsecutiveFailures` is reached. Unmerged worktrees/branches are never force-deleted. See the [software factory example](./examples/factory/README.md).
 
 ## Ephemeral single-routine dispatcher
 

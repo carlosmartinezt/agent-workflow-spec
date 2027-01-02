@@ -4,7 +4,7 @@ This roadmap follows the [vision](./vision.md). Each phase has a "done when" lin
 
 ## Phase 1: Prove the Single-Player Loop
 
-- Run recurring single-player workflows with deterministic code gates, structured traces, and a clean escalation path (email, chat, or CLI) using the 30-second brief.
+- Run recurring single-player and continuous backlog-draining workflows (`loop` with `concurrency`, `workspace`, and `limits`) using deterministic code gates, structured traces, and a clean escalation path (email, chat, or CLI) with the 30-second brief.
 - Exercise the trust dial on one high-frequency loop before expanding to more workflows.
 
 **Done when:** one real workflow runs on a schedule from an ephemeral runner, pauses with a decision brief, resumes after an asynchronous answer, and has moved one decision from "ask first" to "act and report".
