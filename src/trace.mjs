@@ -68,7 +68,7 @@ export function getTraceStorePath(config = {}) {
   if (store === false || store?.type === "none") return null;
   if (typeof store === "string") return resolve(store);
   if (store?.path) return resolve(store.path);
-  return join(resolve(config?.runsDir ?? "runs"), "traces.sqlite");
+  return join(resolve(config?.runsDir ?? "workflows/.runs"), "traces.sqlite");
 }
 
 export function detectGitSha() {
@@ -561,7 +561,7 @@ function resolveTraceProject(config = {}, overrides = {}) {
 function portableArtifactPath(config, artifactPath) {
   if (!artifactPath) return null;
   if (!isAbsolute(artifactPath)) return artifactPath;
-  const rel = relative(resolve(config?.runsDir ?? "runs"), artifactPath);
+  const rel = relative(resolve(config?.runsDir ?? "workflows/.runs"), artifactPath);
   return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel.split(sep).join("/") : basename(artifactPath);
 }
 

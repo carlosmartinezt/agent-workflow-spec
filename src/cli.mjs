@@ -27,12 +27,12 @@ You are the runtime for this repository. Code owns deterministic steps, gates, a
 
 ## Ephemeral runner and dispatcher
 - Treat the runner as ephemeral and disposable. Every run must work from a brand-new chat, agent, or sandbox with zero local disk history.
-- Local \`runs/\` files are scratch space only. Derive watermarks, deduplication, and state checks from external systems of record (Slack history, GitHub issues or PRs, Notion, email, etc.).
+- Local \`workflows/.runs/\` files are scratch space only. Derive watermarks, deduplication, and state checks from external systems of record (Slack history, GitHub issues or PRs, Notion, email, etc.).
 - Use zero-token triggers: prefer webhooks or code checks that exit with 0 LLM tokens when nothing is due or new. Keep mechanical work in code steps and save LLM tokens for judgment.
 - Keep this repo as the single source of truth: host trigger scripts should read schedules and config from this repo at runtime instead of hardcoding them.
 - On a scheduled heartbeat tick (for example, one hourly routine for the whole repo), run \`npx agent-workflow due --json\` to see which workflows are due by schedule or \`mode: poll\` event trigger, and start only those workflows.
 - If a triggered run checks its sources and finds nothing new or nothing clearing the bar, exit silently as a \`noop\` without notifying the user.
-- Local \`runs/traces.sqlite\` disappears with an ephemeral runner. If \`config.json\` sets \`traceWebhook\`, the runner exports each run's trace automatically; never put the webhook token in the repo.
+- Local \`workflows/.runs/traces.sqlite\` disappears with an ephemeral runner. If \`workflows/config.json\` sets \`traceWebhook\`, the runner exports each run's trace automatically; never put the webhook token in the repo.
 
 ## How to run
 1. Run \`npx agent-workflow doctor\` first. Stop if any check fails.
@@ -44,12 +44,12 @@ You are the runtime for this repository. Code owns deterministic steps, gates, a
    - \`NEEDS_INPUT\`: deliver the question and any review artifact through the resolved \`escalation\` channel for this run's \`trigger\` mode (or ask the user where escalations should go if none is configured), then stop. Record their response with \`npx agent-workflow answer <runId> <answerFile>\` and resume with \`npx agent-workflow next <runId>\`.
    - \`GATE_FAILED\`: fix the failing checks and re-run \`gate\`.
    - \`WORKFLOW_DONE\`: summarize the result and finish (or stay silent for a \`noop\` run).
-4. \`runs/\` is owned by the runner. Never create ad-hoc folders inside \`runs/\`. Put throwaway dev previews in \`/tmp\` and verify changes with a real \`npx agent-workflow start <workflow> --dry\` run.
+4. \`workflows/.runs/\` is owned by the runner. Never create ad-hoc folders inside \`workflows/.runs/\`. Put throwaway dev previews in \`/tmp\` and verify changes with a real \`npx agent-workflow start <workflow> --dry\` run.
 5. Inspect run history, durations, retries, and token/cost traces with \`npx agent-workflow runs\` and \`npx agent-workflow trace <runId>\`.
 `;
 
 const STARTER_GITIGNORE = `node_modules/
-runs/
+workflows/.runs/
 .env
 .env.*
 `;
@@ -153,7 +153,7 @@ function usage() {
   agent-workflow trace  <runId> [--json|--export]  Show step attempts, durations, and events for a run (--export prints the portable trace document)
   agent-workflow push-trace [runId] [--all] [--url <url>] [--project <name>] [--json]  Send trace document(s) to the configured traceWebhook
   agent-workflow prune  [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]  Remove old finished run folders while keeping traces.sqlite
-  agent-workflow serve  [--port <n>]               Run the trace viewer and receiver (POST /ingest). Uses DATABASE_URL (Postgres) or runs/viewer.sqlite`);
+  agent-workflow serve  [--port <n>]               Run the trace viewer and receiver (POST /ingest). Uses DATABASE_URL (Postgres) or workflows/.runs/viewer.sqlite`);
   process.exit(2);
 }
 
@@ -178,7 +178,7 @@ if (cmd === "serve") {
   const token = process.env.AGENT_WORKFLOW_TRACE_WEBHOOK_TOKEN?.trim() || null;
   const store = await openViewerStore({
     databaseUrl: process.env.DATABASE_URL,
-    sqlitePath: join(config.runsDir ?? "runs", "viewer.sqlite"),
+    sqlitePath: join(config.runsDir ?? "workflows/.runs", "viewer.sqlite"),
   });
   createViewerServer({ store, token }).listen(port, "0.0.0.0", () => {
     console.log(`Trace viewer on http://localhost:${port} (${process.env.DATABASE_URL ? "Postgres" : "SQLite"})`);

@@ -27,6 +27,7 @@ A repository may contain several workflows in `workflows/`:
 
 - **Folder layout (recommended):** `workflows/<name>/workflow.yaml` (with sibling code and prompt files)
 - **Single-file layout:** `workflows/<name>.yaml` (`.yml` is also accepted)
+- **Configuration & runner state:** Repository-level workflow config lives at `workflows/config.json` (with fallback to root `config.json` for backward compatibility). Runner-managed run artifacts and local traces live in `workflows/.runs/` (gitignored). Normal directories in `workflows/` are workflows; dot-directories (such as `.runs/`) and non-workflow files (such as `config.json`) are ignored during workflow discovery.
 
 A workflow file is a YAML mapping:
 
@@ -227,9 +228,9 @@ and emits one of:
 Runners separate bulky step **artifacts** from structured **traces**:
 
 - **Artifacts** (collected inputs, drafts, delivery payloads) live per run under
-  `runs/<runId>/` alongside `manifest.json`.
+  `workflows/.runs/<runId>/` alongside `manifest.json`.
 - **Traces** record queryable execution history in a database (local SQLite at
-  `runs/traces.sqlite` by default, or a remote SQLite/Postgres store filled by
+  `workflows/.runs/traces.sqlite` by default, or a remote SQLite/Postgres store filled by
   [remote trace export](#remote-trace-export)) with four entities:
   1. **`runs`:** `run_id`, `workflow`, `status`, `dry_run`, `trigger`
      (`manual`, `schedule`, `event`, or `queue`), optional `runner` and
@@ -249,7 +250,7 @@ Runners separate bulky step **artifacts** from structured **traces**:
      (`workflow`, `event_type`, `timestamp`, `detail_json`) recording
      `limit.daily_cap`, `limit.cooldown`, `limit.circuit_breaker`,
      `concurrency.skipped`, and `concurrency.queued` even when no run starts.
-- **Runner ownership & privacy:** Local `runs/` is owned by the runner—agents
+- **Runner ownership & privacy:** Local `workflows/.runs/` is owned by the runner—agents
   must not create ad-hoc directories inside it. Keep trace stores and run
   artifact folders private whenever steps process personal or confidential data.
 
@@ -270,7 +271,7 @@ host may configure a **trace webhook** to receive each run's **trace document**:
   failures still leave their last known state behind.
 - **Best effort & no artifacts:** Export failures must not change the run
   outcome (retry briefly, then warn). Documents carry trace data only;
-  `artifact_path` is a reference relative to `runs/`.
+  `artifact_path` is a reference relative to `workflows/.runs/` (or configured `runsDir`).
 - **Credentials & reference receiver:** The webhook URL may live in repository
   config; the bearer token stays in host secrets (referenced by env var name)
   and must use HTTPS in production. `agent-workflow serve` is the minimal

@@ -19,11 +19,14 @@ import {
 } from "./trace.mjs";
 import { parseYaml } from "./yaml.mjs";
 
+const DEFAULT_RUNS_DIR = "workflows/.runs";
+const DEFAULT_CONFIG_PATHS = ["workflows/config.json", "config.json"];
+
 const DEFAULT_CONFIG = {
   project: "workflow-client",
   defaultWorkflow: undefined,
   workflowsDir: "workflows",
-  runsDir: "runs",
+  runsDir: DEFAULT_RUNS_DIR,
   scope: { allowed: [], protected: [] },
 };
 
@@ -203,16 +206,39 @@ export function resolvePromptPath(wf, step) {
   return resolve(raw);
 }
 
-export function loadConfig(configPath = "config.json") {
-  const full = resolve(configPath);
-  if (!existsSync(full)) return { ...DEFAULT_CONFIG };
-  return { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(full, "utf8")) };
+function resolveConfigPath(configPath) {
+  if (configPath != null) {
+    const full = resolve(configPath);
+    return existsSync(full) ? full : null;
+  }
+  for (const candidate of DEFAULT_CONFIG_PATHS) {
+    const full = resolve(candidate);
+    if (existsSync(full)) return full;
+  }
+  return null;
+}
+
+function defaultRunsDirForCwd() {
+  if (!existsSync(resolve(DEFAULT_RUNS_DIR)) && existsSync(resolve("runs"))) {
+    return "runs";
+  }
+  return DEFAULT_RUNS_DIR;
+}
+
+export function loadConfig(configPath) {
+  const full = resolveConfigPath(configPath);
+  const fallbackRunsDir = defaultRunsDirForCwd();
+  if (!full) return { ...DEFAULT_CONFIG, runsDir: fallbackRunsDir };
+  const parsed = JSON.parse(readFileSync(full, "utf8"));
+  return { ...DEFAULT_CONFIG, runsDir: fallbackRunsDir, ...parsed };
 }
 
 /**
  * Dynamically load workflows from a directory. Supports:
  *   - Self-contained folders: workflows/<name>/workflow.{yaml,yml,ts,mts,mjs,js}
  *   - Single files:           workflows/<name>.{yaml,yml,ts,mts,mjs,js}
+ * Dot-directories (such as workflows/.runs/) and non-workflow files (such as
+ * workflows/config.json) are skipped.
  */
 export async function loadWorkflows(dir) {
   const config = loadConfig();
@@ -222,6 +248,7 @@ export async function loadWorkflows(dir) {
 
   const entries = readdirSync(target).sort();
   for (const entry of entries) {
+    if (entry.startsWith(".")) continue;
     const full = join(target, entry);
     const stat = statSync(full);
     let filePath = null;
@@ -293,7 +320,7 @@ function makeRunId(workflowName) {
 
 function manifestPath(config, runId) {
   if (!runId || /[\\/]/.test(runId) || runId === "." || runId === "..") throw new Error("Invalid run ID.");
-  return resolve(config.runsDir ?? "runs", runId, "manifest.json");
+  return resolve(config.runsDir ?? DEFAULT_RUNS_DIR, runId, "manifest.json");
 }
 
 export function loadManifest(config, runId) {
@@ -304,7 +331,7 @@ export function loadManifest(config, runId) {
 
 export function saveManifest(config, manifest) {
   manifest.updatedAt = nowIso();
-  const dir = resolve(config.runsDir ?? "runs", manifest.runId);
+  const dir = resolve(config.runsDir ?? DEFAULT_RUNS_DIR, manifest.runId);
   mkdirSync(dir, { recursive: true });
   const path = manifestPath(config, manifest.runId);
   const temporaryPath = join(dir, `manifest-${randomUUID()}.tmp`);
@@ -341,7 +368,7 @@ export function recordHumanInput(wf, runId, answer, config = loadConfig()) {
 }
 
 function makeContext(config, manifest, wf, step) {
-  const runDir = resolve(config.runsDir ?? "runs", manifest.runId);
+  const runDir = resolve(config.runsDir ?? DEFAULT_RUNS_DIR, manifest.runId);
   const trigger = manifest.trigger ?? "manual";
   const workDir = manifest.workspace?.workDir ?? resolve(".");
   const branch = manifest.workspace?.branch ?? null;
@@ -375,10 +402,11 @@ export function runDoctor(workflows, config = loadConfig()) {
     detail: `Node ${process.versions.node} (requires >=22.18.0)`,
   });
 
-  if (existsSync(resolve("config.json"))) {
-    checks.push(checkJsonFields(resolve("config.json"), ["project"]));
+  const foundConfig = resolveConfigPath();
+  if (foundConfig) {
+    checks.push(checkJsonFields(foundConfig, ["project"]));
   } else {
-    checks.push({ name: "config", passed: true, detail: "Using default config (no config.json required)" });
+    checks.push({ name: "config", passed: true, detail: "Using default config (no workflows/config.json required)" });
   }
 
   checks.push(checkCommand("git_available", "git", ["--version"]));
@@ -395,7 +423,7 @@ export function runDoctor(workflows, config = loadConfig()) {
     });
   }
 
-  const runsDirPath = resolve(config.runsDir ?? "runs");
+  const runsDirPath = resolve(config.runsDir ?? DEFAULT_RUNS_DIR);
   if (existsSync(runsDirPath)) {
     const strayDirs = readdirSync(runsDirPath)
       .filter((entry) => {
@@ -408,7 +436,7 @@ export function runDoctor(workflows, config = loadConfig()) {
       passed: strayDirs.length === 0,
       detail: strayDirs.length === 0
         ? "runs directory contains only runner-managed runs"
-        : `Found ad-hoc directory(ies) in ${config.runsDir ?? "runs"} without manifest.json: ${strayDirs.join(", ")}`,
+        : `Found ad-hoc directory(ies) in ${config.runsDir ?? DEFAULT_RUNS_DIR} without manifest.json: ${strayDirs.join(", ")}`,
     });
   }
 
@@ -497,7 +525,7 @@ function prepareWorkspace(wf, runId, dryRun, config) {
   if (ws.mode === "shared") return null;
 
   const branch = `${ws.branchPrefix}${sanitizeBranchSuffix(runId)}`;
-  const runDir = resolve(config.runsDir ?? "runs", runId);
+  const runDir = resolve(config.runsDir ?? DEFAULT_RUNS_DIR, runId);
 
   if (ws.mode === "worktree") {
     const workDir = join(runDir, "worktree");
@@ -690,7 +718,7 @@ export function startRun(wf, dryRun, config = loadConfig()) {
     if (/[\\/]/.test(targetName) || targetName === "." || targetName === "..") {
       throw new Error(`Invalid input artifact name: ${targetName}`);
     }
-    const runDir = resolve(config.runsDir ?? "runs", runId);
+    const runDir = resolve(config.runsDir ?? DEFAULT_RUNS_DIR, runId);
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, targetName), JSON.stringify(parsed, null, 2) + "\n");
     inputArtifact = targetName;
@@ -1181,7 +1209,7 @@ export async function verifyLlmGate(wf, stepId, runId, config = loadConfig()) {
 
 /** List recent runs from runsDir. */
 export function listRuns(config = loadConfig()) {
-  const dir = resolve(config.runsDir ?? "runs");
+  const dir = resolve(config.runsDir ?? DEFAULT_RUNS_DIR);
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .sort()
@@ -1313,7 +1341,7 @@ export function pruneRuns(
   config = loadConfig(),
   { keepDays, keep, stray = false, dryRun = false, now = Date.now() } = {},
 ) {
-  const dir = resolve(config.runsDir ?? "runs");
+  const dir = resolve(config.runsDir ?? DEFAULT_RUNS_DIR);
   if (!existsSync(dir)) {
     return { dryRun: Boolean(dryRun), removed: [], strayRemoved: [], kept: [], activeSkipped: [] };
   }

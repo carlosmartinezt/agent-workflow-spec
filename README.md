@@ -55,6 +55,8 @@ Every automation is a **workflow** in its own folder (`workflows/<name>/workflow
 my-project/
 ├── AGENTS.md                     # Universal agent loop
 └── workflows/
+    ├── config.json               # Optional repo-level workflow config
+    ├── .runs/                    # Runner-managed run artifacts + traces.sqlite (gitignored)
     └── <workflow-name>/
         ├── workflow.yaml         # Triggers, escalation routing, and steps
         ├── steps.mjs             # Deterministic code steps and custom gates
@@ -111,17 +113,17 @@ Supported declarative gates: `nonEmpty`, `arrays`, `maxLength`, `maxChars`, `fil
 | `npx agent-workflow doctor` | Fast preflight check (Node >=22.18, config, git, prompt files) before spending tokens. |
 | `npx agent-workflow list` | Prints loaded workflows and their step chains (`code` vs `llm`). |
 | `npx agent-workflow due [--now <iso>] [--window-minutes <n>] [--json]` | Evaluates schedule triggers (honoring `timezone`) and `event` triggers with `mode: poll` to list workflows due in the current window (default 60 minutes). |
-| `npx agent-workflow start [name] [--dry] [--trigger <manual\|schedule\|event\|queue>] [--input <file>]` | Creates `runs/<runId>/manifest.json` (seeding an optional event payload JSON) and advances until the first LLM step or completion. |
+| `npx agent-workflow start [name] [--dry] [--trigger <manual\|schedule\|event\|queue>] [--input <file>]` | Creates `workflows/.runs/<runId>/manifest.json` (seeding an optional event payload JSON) and advances until the first LLM step or completion. |
 | `npx agent-workflow loop [name] [--dry] [--max-runs <n>] [--watch] [--poll-seconds <n>]` | Drains a continuous/queue workflow safely, enforcing `concurrency`, `limits` (daily cap, cooldown, circuit breaker), and `workspace` isolation. |
 | `npx agent-workflow gate <stepId> <runId> [--model <name>] [--input-tokens <n>] [--output-tokens <n>] [--cost-usd <n>]` | Verifies an LLM step's output artifact and custom gates deterministically, records usage/estimates, and advances the run. |
 | `npx agent-workflow answer <runId> <answerFile>` | Records a human response from a UTF-8 text file. |
 | `npx agent-workflow next <runId>` | Resumes an interrupted run or one with a recorded answer. |
 | `npx agent-workflow status [runId]` | Inspects run manifests on disk. |
-| `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `runs/traces.sqlite`. |
+| `npx agent-workflow runs [--workflow <name>] [--limit <n>] [--json]` | Lists recorded runs, statuses, durations, and errors from `workflows/.runs/traces.sqlite`. |
 | `npx agent-workflow trace <runId> [--json\|--export]` | Prints step attempts, durations, retries, and lifecycle events for a run. `--export` prints the portable trace document. |
 | `npx agent-workflow push-trace [runId] [--all] [--url <url>] [--project <name>]` | Sends the trace document for one run (default: latest) or `--all` recent runs to the trace webhook. |
 | `npx agent-workflow serve [--port <n>]` | Runs the trace viewer: receives trace documents at `POST /ingest` and shows runs in the browser. |
-| `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `runs/traces.sqlite`. |
+| `npx agent-workflow prune [--keep-days <n>] [--keep <n>] [--stray] [--dry] [--json]` | Deletes old finished `workflows/.runs/<runId>/` folders (and optionally stray dirs) while keeping active runs and `workflows/.runs/traces.sqlite`. |
 
 ## Continuous / software-factory mode (Draft 0.2)
 
@@ -135,7 +137,7 @@ The default host pattern is one recurring heartbeat routine per repository (for 
 
 Prefer webhooks or code checks that exit with zero LLM tokens when nothing is due or new, and keep mechanical work in `run` steps so `prompt` steps only handle judgment. Host trigger and dispatcher scripts should read schedules and target config from this repository at runtime so repo changes take effect without editing host routines.
 
-Runners are ephemeral and disposable: every run must work cleanly from a brand-new chat, agent, or sandbox with zero local disk history. Treat `runs/` as local scratch space and derive watermarks and deduplication from external systems of record (Slack, GitHub, Notion, email, etc.). When a triggered run finds nothing new or nothing clearing the bar, exit silently as a `noop` without notifying the user.
+Runners are ephemeral and disposable: every run must work cleanly from a brand-new chat, agent, or sandbox with zero local disk history. Treat `workflows/.runs/` as local scratch space and derive watermarks and deduplication from external systems of record (Slack, GitHub, Notion, email, etc.). When a triggered run finds nothing new or nothing clearing the bar, exit silently as a `noop` without notifying the user.
 
 ## Human input and retries
 
@@ -143,19 +145,19 @@ A code step can return `status: "needs_input"` with a question in `nextAction`. 
 
 The run manifest stores the question and answer. The paused step runs again with the response in `ctx.humanInput` for code or `humanInput` in the CLI handoff for the model. The step still decides how to proceed and must pass its regular checks. Keep run storage private when responses or artifacts contain personal data.
 
-Workflows and `config.json` can declare an `escalation` target per trigger mode (`manual`, `schedule`, `event`) so interactive runs can escalate inline in chat while scheduled or event-driven runs route to an asynchronous channel such as email or Slack. Pass `--trigger schedule` or `--trigger event --input event.json` (or set `AGENT_WORKFLOW_TRIGGER`); `ctx.trigger` and `ctx.escalation` are exposed to steps and included in `NEEDS_INPUT` handoffs.
+Workflows and `workflows/config.json` (or legacy root `config.json`) can declare an `escalation` target per trigger mode (`manual`, `schedule`, `event`) so interactive runs can escalate inline in chat while scheduled or event-driven runs route to an asynchronous channel such as email or Slack. Pass `--trigger schedule` or `--trigger event --input event.json` (or set `AGENT_WORKFLOW_TRIGGER`); `ctx.trigger` and `ctx.escalation` are exposed to steps and included in `NEEDS_INPUT` handoffs.
 
 An interrupted code step can run again. For actions like sending an email, use a stable operation key with a service that supports idempotency. For a daily email, use the edition date so the key stays the same even if a fresh run is started. For ambiguous delivery failures without provider idempotency, reconcile the delivery before retrying. Code handlers must honor `ctx.dryRun` before making external changes.
 
 ## Run traces
 
-Every run stores bulky step artifacts in `runs/<runId>/` and records structured execution history (runs, step attempts, durations, retries, gate failures, escalations, errors, LLM attempt counts, estimated tokens from prompt/input/output size, and optional exact token/cost usage) in a local SQLite database at `runs/traces.sqlite` using Node 22's built-in `node:sqlite`.
+Every run stores bulky step artifacts in `workflows/.runs/<runId>/` and records structured execution history (runs, step attempts, durations, retries, gate failures, escalations, errors, LLM attempt counts, estimated tokens from prompt/input/output size, and optional exact token/cost usage) in a local SQLite database at `workflows/.runs/traces.sqlite` using Node 22's built-in `node:sqlite`.
 
-Configure `traceStore` in `config.json` to move or disable the database (`{ "path": "..." }` or `false`). Hosts or wrappers can optionally pass `--model`, `--input-tokens`, `--output-tokens`, and `--cost-usd` to `gate` (or set `AGENT_WORKFLOW_RUNNER`, `AGENT_WORKFLOW_MODEL`, `AGENT_WORKFLOW_INPUT_TOKENS`, `AGENT_WORKFLOW_OUTPUT_TOKENS`, `AGENT_WORKFLOW_COST_USD`) when exact telemetry is available. Run `npx agent-workflow prune --keep-days 30` (or `--keep <n>` / `--stray`) to clean up old artifact folders without removing trace history from `runs/traces.sqlite`.
+Configure `traceStore` in `workflows/config.json` to move or disable the database (`{ "path": "..." }` or `false`). Hosts or wrappers can optionally pass `--model`, `--input-tokens`, `--output-tokens`, and `--cost-usd` to `gate` (or set `AGENT_WORKFLOW_RUNNER`, `AGENT_WORKFLOW_MODEL`, `AGENT_WORKFLOW_INPUT_TOKENS`, `AGENT_WORKFLOW_OUTPUT_TOKENS`, `AGENT_WORKFLOW_COST_USD`) when exact telemetry is available. Run `npx agent-workflow prune --keep-days 30` (or `--keep <n>` / `--stray`) to clean up old artifact folders without removing trace history from `workflows/.runs/traces.sqlite`.
 
 ### Remote trace export
 
-Ephemeral runners lose `runs/traces.sqlite` when the sandbox ends. Set `traceWebhook` in `config.json` to send each run's trace to a shared store, such as a dashboard or a Postgres database:
+Ephemeral runners lose `workflows/.runs/traces.sqlite` when the sandbox ends. Set `traceWebhook` in `workflows/config.json` to send each run's trace to a shared store, such as a dashboard or a Postgres database:
 
 ```json
 {
@@ -179,7 +181,7 @@ Ephemeral runners lose `runs/traces.sqlite` when the sandbox ends. Set `traceWeb
 `npx agent-workflow serve` runs a small receiver and viewer: no build step, plain HTML. Point each runner's `traceWebhook` at its `/ingest` path.
 
 ```bash
-npx agent-workflow serve --port 3000   # local, stores in runs/viewer.sqlite
+npx agent-workflow serve --port 3000   # local, stores in workflows/.runs/viewer.sqlite
 ```
 
 - **Pages:** `/` shows totals, one card per workflow with its recent runs, filters (project, workflow, status, trigger), and the run table. `/runs/<runId>` shows the step timeline, tokens, cost, events, and any question waiting for you. Click a step for its details. Add `.json` for the raw document.

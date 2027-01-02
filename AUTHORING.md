@@ -15,7 +15,7 @@ and email it to us.”
    credentials in the host, and document how code runs and which tools it needs.
 4. Design for zero-token triggers and an ephemeral runner. Prefer webhooks or
    code checks that exit silently with zero LLM tokens when nothing is due or
-   new. Do not depend on local `runs/` files from earlier runs; derive
+   new. Do not depend on local `workflows/.runs/` files from earlier runs; derive
    watermarks and deduplication from external systems of record (Slack, GitHub,
    Notion, email). Use `mode: poll` when webhooks are unavailable, and exit
    silently as `noop` when nothing new clears the bar. If the runner is
