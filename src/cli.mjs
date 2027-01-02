@@ -49,6 +49,7 @@ const strayFlag = args.includes("--stray");
 const allFlag = args.includes("--all");
 const exportFlag = args.includes("--export");
 const watchFlag = args.includes("--watch");
+const exitCodeFlag = args.includes("--exit-code");
 
 function flagValue(name) {
   const idx = args.indexOf(name);
@@ -131,7 +132,7 @@ function usage() {
   agent-workflow runbook                           Print the canonical agent runbook (RUNBOOK.md)
   agent-workflow doctor [--workflows-dir <dir>]    Run deterministic preflight checks
   agent-workflow list   [--workflows-dir <dir>]    List available workflows
-  agent-workflow due    [--now <iso>] [--window-minutes <n>] [--json]  List workflows due in the current window (schedules + polling event triggers)
+  agent-workflow due    [--now <iso>] [--window-minutes <n>] [--json] [--exit-code]  List workflows due in the current window (--exit-code exits 1 when none are due)
   agent-workflow start  [workflow] [--dry] [--trigger <manual|schedule|event|queue>] [--input <file>]  Start a run and advance until the first LLM step or completion
   agent-workflow loop   [workflow] [--dry] [--max-runs <n>] [--watch] [--poll-seconds <n>] [--trigger <queue|manual|schedule|event>]  Drain a continuous/queue workflow safely with concurrency, limits, and workspace isolation
   agent-workflow answer <runId> <answerFile>       Record a human response from a UTF-8 text file
@@ -221,7 +222,7 @@ if (cmd === "due") {
       console.log(`${item.workflow.padEnd(24)}  ${item.trigger.padEnd(8)}  ${item.reason}`);
     }
   }
-  process.exit(0);
+  process.exit(exitCodeFlag && result.due.length === 0 ? 1 : 0);
 }
 
 if (cmd === "start") {

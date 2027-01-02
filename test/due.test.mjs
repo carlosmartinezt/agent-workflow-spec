@@ -276,6 +276,12 @@ test("CLI `agent-workflow due` prints clean message when no workflows are due", 
   const res = spawnSync(process.execPath, [cli, "due", "--now", "2026-04-13T12:00:00Z"], { cwd, encoding: "utf8" });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /No workflows due/);
+
+  const gated = spawnSync(process.execPath, [cli, "due", "--now", "2026-04-13T12:00:00Z", "--exit-code"], {
+    cwd,
+    encoding: "utf8",
+  });
+  assert.equal(gated.status, 1, gated.stderr);
 });
 
 test("init AGENTS.md delegates to runbook, and runbook documents ephemeral dispatcher, zero-token triggers, repo source of truth, agent-workflow due, noop, and trace export", (t) => {
